@@ -20,6 +20,7 @@ namespace HeroFangame.Combat
             public Collider2D Collider;
             public Damageable Target;
             public Vector2 Point;
+            public Vector2 Normal;
             public float Distance;
         }
 
@@ -74,6 +75,7 @@ namespace HeroFangame.Combat
                 Collider = found ? closest.collider : null,
                 Target = found ? closest.collider.GetComponentInParent<Damageable>() : null,
                 Point = found ? closest.point : origin + direction * maxDistance,
+                Normal = found ? closest.normal : -direction,
                 Distance = found ? closest.distance : maxDistance,
             };
         }
@@ -120,6 +122,75 @@ namespace HeroFangame.Combat
         {
             hitCount = Physics2D.OverlapBoxNonAlloc(center, size, angle, colliderBuffer, mask);
             return colliderBuffer;
+        }
+
+        /// <summary>
+        /// Query-only overlap against an arbitrary 2D region (used by Freeze
+        /// Breath's fan): a circle broad-phase, then each candidate is kept
+        /// only if the region <paramref name="contains"/> some point that
+        /// actually belongs to it. A collider counts as hit if a point on a
+        /// grid across its bounds lies both inside the collider and inside
+        /// the region, or if the collider's closest point to any of
+        /// <paramref name="probePoints"/> (sampled along the region's
+        /// centerline) lies inside the region -- the latter catches thin or
+        /// small colliders the grid could step over. Misses are compacted
+        /// out of the shared buffer, so only [0, hitCount) is meaningful.
+        /// </summary>
+        public static Collider2D[] OverlapShape(
+            Vector2 broadPhaseCenter,
+            float broadPhaseRadius,
+            LayerMask mask,
+            System.Func<Vector2, bool> contains,
+            Vector2[] probePoints,
+            out int hitCount)
+        {
+            int candidates = Physics2D.OverlapCircleNonAlloc(broadPhaseCenter, broadPhaseRadius, colliderBuffer, mask);
+            int kept = 0;
+            for (int i = 0; i < candidates; i++)
+            {
+                var candidate = colliderBuffer[i];
+                if (candidate != null && ColliderTouchesRegion(candidate, contains, probePoints))
+                {
+                    colliderBuffer[kept++] = candidate;
+                }
+            }
+            for (int i = kept; i < candidates; i++)
+            {
+                colliderBuffer[i] = null;
+            }
+            hitCount = kept;
+            return colliderBuffer;
+        }
+
+        private static bool ColliderTouchesRegion(Collider2D collider, System.Func<Vector2, bool> contains, Vector2[] probePoints)
+        {
+            if (probePoints != null)
+            {
+                for (int i = 0; i < probePoints.Length; i++)
+                {
+                    if (contains(collider.ClosestPoint(probePoints[i])))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            Bounds b = collider.bounds;
+            int steps = Mathf.Clamp(Mathf.CeilToInt(Mathf.Max(b.size.x, b.size.y) / 0.4f), 2, 8);
+            for (int ix = 0; ix <= steps; ix++)
+            {
+                for (int iy = 0; iy <= steps; iy++)
+                {
+                    var p = new Vector2(
+                        Mathf.Lerp(b.min.x, b.max.x, ix / (float)steps),
+                        Mathf.Lerp(b.min.y, b.max.y, iy / (float)steps));
+                    if (contains(p) && collider.OverlapPoint(p))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
         }
 
         /// <summary>

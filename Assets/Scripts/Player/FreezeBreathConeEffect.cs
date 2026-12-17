@@ -3,31 +3,76 @@ using UnityEngine;
 namespace HeroFangame.Player
 {
     /// <summary>
-    /// Soft foggy mist cloud + flowing wind-streak lines + sparse cyan
-    /// sparkle glints that visualize Freeze Breath's actual damage/exposure
-    /// box every frame it is firing. Repositioned, rotated, and rescaled
-    /// every frame to exactly match the box FreezeBreathAbility.ApplyCone()
-    /// feeds it (so tap vs. hold size differences, and the player turning
-    /// mid-breath, are always visibly accurate to the real hitbox — not a
-    /// cosmetic approximation). Emission rate is scaled up for the tap's
-    /// short pulse so the puff reads instantly instead of ramping in, and
-    /// held at a steady rate for the sustained hold. Stopping lets
-    /// already-alive mist/sparkle/streak particles fade out naturally
-    /// instead of cutting off abruptly.
+    /// Visuals for Freeze Breath. Draws the same bent, fan-shaped region that
+    /// FreezeBreathAbility actually hit-tests (both read one
+    /// <see cref="FreezeBreathShape"/>), as five layers:
+    ///  - Core stream + turbulent gas body + wavy flow ribbons: one procedural
+    ///    fan mesh shaded by FreezeBreathGas. It starts as a thin sector-shaped
+    ///    line that opens into a wide fan with hold time (and, after release,
+    ///    collapses back into the thin line, which fades out); its centerline
+    ///    bends with the Up/Down aim, and it wobbles like a gas while the aim
+    ///    sweeps.
+    ///  - Frost mist: soft volume particles scattered through the fan.
+    ///  - Ice particles: snowflake glints and shards drifting with the flow.
+    ///  - Wind streaks: fast stretched lines carried along the bent heading.
+    ///  - Contact frost: ice spikes that build up where the breath lands
+    ///    (see <see cref="FreezeBreathContactFrost"/>).
+    /// The mist/sparkle/streak systems are emitted from code in world space
+    /// (rather than from a fixed box shape) so their puffs follow the curve
+    /// and trail behind a sweeping aim. Stopping lets already-alive particles
+    /// fade out while the gas mesh shrinks back into its thin line and fades,
+    /// instead of cutting off.
     /// </summary>
     public class FreezeBreathConeEffect : MonoBehaviour
     {
         [Header("Mist / Sparkle")]
         [SerializeField] private ParticleSystem mistParticles;
         [SerializeField] private ParticleSystem sparkleParticles;
+        [Tooltip("Mist emission per second for a tap-sized breath. Scaled by the fan's actual area.")]
         [SerializeField] private float tapEmissionRate = 440f;
+        [Tooltip("Mist emission per second for a hold-sized (rectangle) breath. Scaled by the fan's actual area, so a wide fan stays dense.")]
         [SerializeField] private float holdEmissionRate = 300f;
         [SerializeField] private float sparkleEmissionRate = 52f;
         [SerializeField] private int tapBurstCount = 68;
+        [Tooltip("Fan area (world units^2) that the emission rates above were tuned for -- the old rectangular hold cone.")]
+        [SerializeField] private float emissionReferenceArea = 10.9f;
+        [Tooltip("Same, for the tap-sized breath.")]
+        [SerializeField] private float tapEmissionReferenceArea = 5.5f;
 
         [Header("Wind Streaks")]
         [SerializeField] private ParticleSystem streakParticles;
         [SerializeField] private float streakEmissionRate = 130f;
+
+        [Header("Particle Flow")]
+        [SerializeField] private Vector2 mistSpeed = new Vector2(2.8f, 4.6f);
+        [SerializeField] private Vector2 sparkleSpeed = new Vector2(1.5f, 3.2f);
+        [SerializeField] private Vector2 streakSpeed = new Vector2(9f, 13f);
+        [Tooltip("Sideways speed (at the fan's edge, fully open) that makes the mist billow outward as it travels.")]
+        [SerializeField] private float lateralSpreadSpeed = 1.6f;
+        [Tooltip("Chance a sparkle is a larger snowflake/shard.")]
+        [Range(0f, 1f)] [SerializeField] private float bigShardChance = 0.18f;
+
+        [Header("Gas Fan (procedural mesh)")]
+        [SerializeField] private Material gasMaterial;
+        [SerializeField] private int gasSortingOrder = 2;
+        [Range(8, 64)] [SerializeField] private int gasColumns = 30;
+        [Range(4, 24)] [SerializeField] private int gasRows = 12;
+        [Tooltip("How quickly the fan's reach shoots out from the mouth when the breath starts (the 'initial burst').")]
+        [SerializeField] private float growDuration = 0.12f;
+        [Tooltip("After release: seconds for the wide fan to shrink back into the thin line (the opening played in reverse).")]
+        [SerializeField] private float collapseDuration = 0.25f;
+        [Tooltip("After the fan has collapsed: seconds for the remaining thin line to fade out.")]
+        [SerializeField] private float lineFadeDuration = 0.1f;
+        [Tooltip("How much of its length the thin line draws back toward the mouth while it fades (0 = stays put, 1 = fully retracts).")]
+        [Range(0f, 1f)] [SerializeField] private float lineRetract = 0.35f;
+        [Tooltip("Speed of the opening during a tap's short pulse, relative to a hold (1 = same). Below 1 keeps a tap a small fan instead of opening all the way before it collapses.")]
+        [SerializeField] private float tapOpenSpeed = 0.8f;
+        [Tooltip("Size multiplier for mist puffs while the breath is still a thin line, so the puffs don't swamp it. Grows to 1 as the fan opens.")]
+        [Range(0.1f, 1f)] [SerializeField] private float thinParticleScale = 0.4f;
+
+        [Header("Contact Frost")]
+        [SerializeField] private Material frostMaterial;
+        [SerializeField] private int frostSortingOrder = 5;
 
         [Header("Screen Boundary")]
         [SerializeField] private float boundaryBounce = 0.35f;
@@ -40,62 +85,80 @@ namespace HeroFangame.Player
         [SerializeField] private float boundaryPuffRecoilSpeed = 1.5f;
         [SerializeField] private float boundaryPuffJitter = 0.4f;
 
+        private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
+        private static readonly int SpreadId = Shader.PropertyToID("_Spread");
+        private static readonly int WaveFreqId = Shader.PropertyToID("_WaveFreq");
+        private static readonly int WavePhaseId = Shader.PropertyToID("_WavePhase");
+        private static readonly int WaveAmpId = Shader.PropertyToID("_WaveAmp");
+
         private bool isActive;
+        private bool isTapEmission;
         private bool isBoundaryActive;
         private Transform boundaryPlane;
         private float boundaryPuffTimer;
 
-        /// <summary>
-        /// Drives the cloud/streaks to exactly match the given box
-        /// (same origin/size/angle values ApplyCone() computes) for this
-        /// frame. isTap picks a punchier one-shot mist emission rate + an
-        /// instant burst; calling this every frame while held keeps the
-        /// sustained-hold look in sync with the player's position/facing.
-        /// </summary>
-        public void SetCone(Vector2 origin, Vector2 size, float angleDegrees, bool isTap)
+        private FreezeBreathShape shape;
+        private float visualReach;
+        private float growth;
+        private float fade;
+        private float drawReach;
+        private float releaseElapsed;
+        private float spreadAtRelease;
+        private bool releasing;
+
+        private float mistAccumulator;
+        private float sparkleAccumulator;
+        private float streakAccumulator;
+
+        private Mesh gasMesh;
+        private MeshRenderer gasRenderer;
+        private Material gasInstance;
+        private Vector3[] gasVertices;
+        private Vector2[] gasUvs;
+        private Vector2[] gasUvws;
+
+        private FreezeBreathContactFrost frost;
+        private int surfaceContactFrame = -1;
+        private bool frostTouching;
+
+        private void Awake()
         {
-            transform.position = origin;
-            transform.rotation = Quaternion.Euler(0f, 0f, angleDegrees);
+            PrepareForCodeEmission(mistParticles);
+            PrepareForCodeEmission(sparkleParticles);
+            PrepareForCodeEmission(streakParticles);
+            BuildGasMesh();
+            BuildFrost();
+        }
 
-            Vector3 scale = new Vector3(size.x, size.y, 0.3f);
+        /// <summary>
+        /// Drives the whole effect for this frame from the shared fan shape.
+        /// <paramref name="reach"/> is the (possibly obstacle-clipped) visual
+        /// length along the fan -- the hit test itself always uses the full
+        /// shape. isTap picks a punchier mist emission and an instant burst;
+        /// calling this every frame while held keeps the look in sync with
+        /// the player's position, facing, aim and hold time.
+        /// </summary>
+        public void SetBreath(FreezeBreathShape fanShape, float reach, bool isTap)
+        {
+            shape = fanShape;
+            visualReach = Mathf.Clamp(reach, 0.05f, fanShape.Reach);
+            isTapEmission = isTap;
 
-            if (mistParticles != null)
-            {
-                var shape = mistParticles.shape;
-                shape.scale = scale;
-
-                var emission = mistParticles.emission;
-                emission.rateOverTime = isTap ? tapEmissionRate : holdEmissionRate;
-            }
-
-            if (sparkleParticles != null)
-            {
-                var shape = sparkleParticles.shape;
-                shape.scale = scale;
-
-                var emission = sparkleParticles.emission;
-                emission.rateOverTime = sparkleEmissionRate;
-            }
-
-            if (streakParticles != null)
-            {
-                var shape = streakParticles.shape;
-                shape.scale = scale;
-
-                var emission = streakParticles.emission;
-                emission.rateOverTime = streakEmissionRate;
-            }
+            transform.position = fanShape.Apex;
+            transform.rotation = Quaternion.Euler(0f, 0f, fanShape.AimAngleDegrees);
 
             if (!isActive)
             {
                 isActive = true;
+                releasing = false;
+                growth = 0f;
+                drawReach = 0f;
+                fade = 1f;
+                mistAccumulator = sparkleAccumulator = streakAccumulator = 0f;
                 mistParticles?.Play();
                 sparkleParticles?.Play();
                 streakParticles?.Play();
-                if (isTap)
-                {
-                    mistParticles?.Emit(tapBurstCount);
-                }
+                EmitMouthBurst();
             }
         }
 
@@ -107,10 +170,345 @@ namespace HeroFangame.Player
             }
             isActive = false;
 
+            // Reverse of the opening: the fan shrinks back into the thin
+            // line (LateUpdate), which then fades out.
+            releasing = true;
+            releaseElapsed = 0f;
+            spreadAtRelease = shape != null ? shape.Spread : 0f;
+
             mistParticles?.Stop(true, ParticleSystemStopBehavior.StopEmitting);
             sparkleParticles?.Stop(true, ParticleSystemStopBehavior.StopEmitting);
             streakParticles?.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+            StopSurfaceContact();
         }
+
+        /// <summary>
+        /// Called every frame the breath's visual reach stops at a solid
+        /// target: ice builds up on the surface it lands on.
+        /// </summary>
+        public void SetSurfaceContact(Vector2 point, Vector2 normal)
+        {
+            if (frost == null || shape == null)
+            {
+                return;
+            }
+            surfaceContactFrame = Time.frameCount;
+            frostTouching = true;
+            frost.SetContact(point, normal, FrostSpan());
+        }
+
+        public void StopSurfaceContact()
+        {
+            surfaceContactFrame = -1;
+            RefreshFrostEnd();
+        }
+
+        private float FrostSpan()
+        {
+            return Mathf.Clamp(shape.HalfWidth(visualReach) * 0.8f, 0.4f, 1.8f);
+        }
+
+        private void RefreshFrostEnd()
+        {
+            if (frostTouching && surfaceContactFrame < 0 && !isBoundaryActive)
+            {
+                frostTouching = false;
+                frost?.EndContact();
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (shape == null)
+            {
+                return;
+            }
+
+            float retract = 0f;
+            if (isActive)
+            {
+                // The ability only drives the shape on frames it fires; this
+                // keeps the thin line widening (and the wave travelling)
+                // during the short pulse that follows a tap.
+                // A tap is released before the ability fires again, so its
+                // short pulse opens faster to read as a small fan instead of
+                // a barely-widened line.
+                shape.Advance(Time.deltaTime, true, isTapEmission ? tapOpenSpeed : 1f);
+                growth = growDuration <= 0.0001f ? 1f : Mathf.MoveTowards(growth, 1f, Time.deltaTime / growDuration);
+                fade = 1f;
+                EmitParticles(Time.deltaTime);
+            }
+            else if (releasing)
+            {
+                shape.Advance(Time.deltaTime, false);
+                float collapse = Mathf.Max(0.0001f, collapseDuration);
+                float lineFade = Mathf.Max(0.0001f, lineFadeDuration);
+                releaseElapsed += Time.deltaTime;
+
+                // Phase 1: the wide fan shrinks into the thin line -- the
+                // opening ease played backwards (slow start, quick finish).
+                float c = Mathf.Clamp01(releaseElapsed / collapse);
+                shape.SetSpread(spreadAtRelease * (1f - c * c));
+
+                // Phase 2: the thin line fades out, drawing back a little.
+                float p = Mathf.Clamp01((releaseElapsed - collapse) / lineFade);
+                fade = 1f - p;
+                retract = lineRetract * p * p;
+                if (p >= 1f)
+                {
+                    releasing = false;
+                    fade = 0f;
+                }
+            }
+
+            float eased = 1f - (1f - growth) * (1f - growth);
+            drawReach = Mathf.Min(visualReach, shape.Reach) * eased * (1f - retract);
+            RebuildGas();
+        }
+
+        // ---------------------------------------------------------------
+        // Gas fan mesh
+        // ---------------------------------------------------------------
+
+        private void BuildGasMesh()
+        {
+            if (gasMaterial == null)
+            {
+                return;
+            }
+
+            int columns = gasColumns;
+            int rows = gasRows;
+            int vertexCount = (columns + 1) * (rows + 1);
+            gasVertices = new Vector3[vertexCount];
+            gasUvs = new Vector2[vertexCount];
+            gasUvws = new Vector2[vertexCount];
+
+            var triangles = new int[columns * rows * 6];
+            int ti = 0;
+            for (int c = 0; c < columns; c++)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    int i0 = c * (rows + 1) + r;
+                    int i1 = i0 + 1;
+                    int i2 = i0 + rows + 1;
+                    int i3 = i2 + 1;
+                    triangles[ti++] = i0; triangles[ti++] = i1; triangles[ti++] = i2;
+                    triangles[ti++] = i2; triangles[ti++] = i1; triangles[ti++] = i3;
+                }
+            }
+
+            gasMesh = new Mesh { name = "FreezeBreathGasFan" };
+            gasMesh.MarkDynamic();
+            gasMesh.vertices = gasVertices;
+            gasMesh.uv = gasUvs;
+            gasMesh.uv2 = gasUvws;
+            gasMesh.triangles = triangles;
+
+            var go = new GameObject("GasFan");
+            go.transform.SetParent(transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = gasMesh;
+            gasRenderer = go.AddComponent<MeshRenderer>();
+            gasInstance = new Material(gasMaterial);
+            gasRenderer.sharedMaterial = gasInstance;
+            gasRenderer.sortingOrder = gasSortingOrder;
+            gasRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            gasRenderer.receiveShadows = false;
+            gasRenderer.enabled = false;
+        }
+
+        private void RebuildGas()
+        {
+            if (gasMesh == null)
+            {
+                return;
+            }
+            if (fade <= 0f)
+            {
+                gasRenderer.enabled = false;
+                return;
+            }
+
+            float reach = drawReach;
+            int columns = gasColumns;
+            int rows = gasRows;
+
+            for (int c = 0; c <= columns; c++)
+            {
+                float u = c / (float)columns;
+                float x = u * reach;
+                float halfWidth = shape.HalfWidth(x);
+                float center = shape.CenterOffset(x) + shape.Wobble(x);
+                for (int r = 0; r <= rows; r++)
+                {
+                    float v = -1f + 2f * r / rows;
+                    int i = c * (rows + 1) + r;
+                    gasVertices[i] = new Vector3(x, center + v * halfWidth, 0f);
+                    gasUvs[i] = new Vector2(u, v);
+                    gasUvws[i] = new Vector2(x, v * halfWidth);
+                }
+            }
+
+            gasMesh.vertices = gasVertices;
+            gasMesh.uv = gasUvs;
+            gasMesh.uv2 = gasUvws;
+            gasMesh.RecalculateBounds();
+
+            var settings = shape.Settings;
+            float smoothFade = fade * fade * (3f - 2f * fade);
+            gasInstance.SetFloat(IntensityId, smoothFade);
+            gasInstance.SetFloat(SpreadId, shape.Spread);
+            gasInstance.SetFloat(WaveFreqId, settings.wobbleWaves);
+            gasInstance.SetFloat(WavePhaseId, shape.WavePhase);
+            gasInstance.SetFloat(WaveAmpId, 0.05f + 0.13f * shape.WobbleEnergy);
+            gasRenderer.enabled = true;
+        }
+
+        // ---------------------------------------------------------------
+        // Particles (emitted from code, in world space, inside the fan)
+        // ---------------------------------------------------------------
+
+        private static void PrepareForCodeEmission(ParticleSystem ps)
+        {
+            if (ps == null)
+            {
+                return;
+            }
+            var main = ps.main;
+            main.simulationSpace = ParticleSystemSimulationSpace.World;
+            var emission = ps.emission;
+            emission.rateOverTime = 0f;
+            emission.rateOverDistance = 0f;
+            var shapeModule = ps.shape;
+            shapeModule.enabled = false;
+            var velocity = ps.velocityOverLifetime;
+            velocity.enabled = false;
+        }
+
+        private float FanArea()
+        {
+            float r = shape.Reach;
+            return r * (shape.HalfWidth(0f) + shape.HalfWidth(r));
+        }
+
+        private void EmitParticles(float deltaTime)
+        {
+            float area = FanArea();
+            float areaScale = Mathf.Pow(Mathf.Max(0.1f, area / (isTapEmission ? tapEmissionReferenceArea : emissionReferenceArea)), 0.8f);
+            float openness = Mathf.Lerp(1f, 1.45f, shape.Spread);
+
+            mistAccumulator += (isTapEmission ? tapEmissionRate : holdEmissionRate) * areaScale * deltaTime;
+            while (mistAccumulator >= 1f)
+            {
+                mistAccumulator -= 1f;
+                EmitMist(openness);
+            }
+
+            sparkleAccumulator += sparkleEmissionRate * areaScale * deltaTime;
+            while (sparkleAccumulator >= 1f)
+            {
+                sparkleAccumulator -= 1f;
+                EmitSparkle(false);
+            }
+
+            streakAccumulator += streakEmissionRate * Mathf.Pow(Mathf.Max(0.1f, area / emissionReferenceArea), 0.6f) * deltaTime;
+            while (streakAccumulator >= 1f)
+            {
+                streakAccumulator -= 1f;
+                EmitStreak();
+            }
+        }
+
+        private float MaxU()
+        {
+            return Mathf.Clamp01(drawReach / shape.Reach);
+        }
+
+        /// <summary>Mist puff size multiplier: small while the breath is a thin line, full size once it has opened.</summary>
+        private float ThinScale()
+        {
+            return Mathf.Lerp(thinParticleScale, 1f, Mathf.Sqrt(Mathf.Clamp01(shape.Spread)));
+        }
+
+        /// <summary>Picks a point inside the visible part of the fan plus the gas's heading/side there.</summary>
+        private void PickFanPoint(float uMin, float uMax, float vSpan, out Vector2 position, out Vector2 heading, out float u, out float v, out float travelLeft)
+        {
+            float maxU = MaxU();
+            u = Mathf.Lerp(uMin, uMax, Random.value) * maxU;
+            // Triangular distribution: denser along the core, sparse at the rim.
+            v = (Random.value + Random.value - 1f) * vSpan;
+            position = shape.SampleWorld(u, v);
+            heading = shape.HeadingAt(u * shape.Reach);
+            travelLeft = Mathf.Max(0.05f, shape.Reach * maxU - u * shape.Reach);
+        }
+
+        private void EmitMist(float openness)
+        {
+            if (mistParticles == null)
+            {
+                return;
+            }
+            PickFanPoint(0f, 1f, 0.95f, out var pos, out var heading, out float u, out float v, out float travelLeft);
+            float speed = Random.Range(mistSpeed.x, mistSpeed.y);
+            Vector2 side = new Vector2(-heading.y, heading.x);
+            Vector2 velocity = heading * speed + side * (v * lateralSpreadSpeed * (0.3f + shape.Spread));
+            float life = Mathf.Min(Random.Range(0.55f, 0.95f), travelLeft / speed + 0.12f);
+            EmitAt(mistParticles, pos, velocity, Mathf.Max(0.18f, life), 1, Random.Range(0.35f, 0.65f) * openness * ThinScale());
+        }
+
+        private void EmitSparkle(bool burst)
+        {
+            if (sparkleParticles == null)
+            {
+                return;
+            }
+            PickFanPoint(0.05f, 1f, 0.95f, out var pos, out var heading, out float u, out float v, out float travelLeft);
+            float speed = Random.Range(sparkleSpeed.x, sparkleSpeed.y);
+            Vector2 side = new Vector2(-heading.y, heading.x);
+            Vector2 velocity = heading * speed + side * (v * lateralSpreadSpeed * 0.8f + Random.Range(-0.4f, 0.4f));
+            float life = Mathf.Min(Random.Range(0.5f, 0.95f), travelLeft / speed + 0.2f);
+            bool big = Random.value < bigShardChance;
+            float size = big ? Random.Range(0.22f, 0.36f) : Random.Range(0.08f, 0.2f);
+            EmitAt(sparkleParticles, pos, velocity, Mathf.Max(0.2f, life), 1, size);
+        }
+
+        private void EmitStreak()
+        {
+            if (streakParticles == null)
+            {
+                return;
+            }
+            PickFanPoint(0f, 0.55f, 0.8f, out var pos, out var heading, out float u, out float v, out float travelLeft);
+            float speed = Random.Range(streakSpeed.x, streakSpeed.y);
+            Vector2 side = new Vector2(-heading.y, heading.x);
+            Vector2 velocity = heading * speed + side * (v * lateralSpreadSpeed * 0.6f);
+            float life = Mathf.Min(Random.Range(0.3f, 0.45f), travelLeft / speed + 0.05f);
+            EmitAt(streakParticles, pos, velocity, Mathf.Max(0.1f, life), 1, 0f);
+        }
+
+        /// <summary>The "Start (charge / exhale)" puff right at the player's mouth.</summary>
+        private void EmitMouthBurst()
+        {
+            for (int i = 0; i < tapBurstCount; i++)
+            {
+                float u = Random.value * 0.18f;
+                float v = Random.Range(-0.9f, 0.9f);
+                Vector2 pos = shape.SampleWorld(u, v);
+                Vector2 heading = shape.HeadingAt(u * shape.Reach);
+                Vector2 side = new Vector2(-heading.y, heading.x);
+                Vector2 velocity = heading * Random.Range(mistSpeed.x * 0.8f, mistSpeed.y * 1.4f) + side * v * lateralSpreadSpeed;
+                EmitAt(mistParticles, pos, velocity, Random.Range(0.4f, 0.8f), 1, Random.Range(0.4f, 0.75f) * ThinScale());
+            }
+            for (int i = 0; i < tapBurstCount / 4; i++)
+            {
+                EmitSparkle(true);
+            }
+        }
+
+        // ---------------------------------------------------------------
+        // Screen boundary billow (unchanged behavior)
+        // ---------------------------------------------------------------
 
         /// <summary>
         /// Called every frame the cone's reach is currently cut short by the
@@ -120,7 +518,8 @@ namespace HeroFangame.Player
         /// that boundary so the mist/streaks visibly billow and curl at the
         /// edge of the screen instead of just having their emission shape
         /// cut short there. Uses the existing mist/sparkle/streak systems —
-        /// no extra particle assets required.
+        /// no extra particle assets required. Frost also builds up against
+        /// the edge unless a solid target is already catching it.
         /// </summary>
         public void SetBoundaryContact(Vector2 point, Vector2 direction)
         {
@@ -130,12 +529,9 @@ namespace HeroFangame.Player
             // axis as the plane's normal. Orient it to face back toward the
             // player (opposing the breath's direction) so outbound
             // particles collide against it instead of passing through.
-            // Generalized from a hard-coded +/-90 (which only worked for
-            // purely horizontal direction) to also stay correct now that
-            // Freeze Breath can fire at an angle: rotating the default up
-            // axis by (direction's angle + 90) always lands it opposite
-            // direction, and reduces to the old +/-90 exactly when
-            // direction is horizontal.
+            // Rotating the default up axis by (direction's angle + 90)
+            // always lands it opposite direction, and reduces to +/-90
+            // exactly when direction is horizontal.
             plane.rotation = Quaternion.Euler(0f, 0f, Vector2.SignedAngle(Vector2.right, direction) + 90f);
 
             if (!isBoundaryActive)
@@ -147,23 +543,21 @@ namespace HeroFangame.Player
                 SetCollision(streakParticles, true, plane);
             }
 
+            if (frost != null && shape != null && surfaceContactFrame != Time.frameCount)
+            {
+                frostTouching = true;
+                frost.SetContact(point, -direction, FrostSpan());
+            }
+
             // The Collision module above only matters for particles that
-            // are actually travelling — but this cloud's mist/sparkle/streak
-            // systems all use startSpeed 0 (a static box fill jittered only
-            // by Noise), so they never move far enough to reach the plane
-            // and the collision bounce was invisible in practice. Emitting a
-            // small trickle of extra particles pinned to the boundary point
-            // gives a guaranteed, clearly visible "billowing against the
-            // wall" cue — but a naive continuous spawn with no lifetime cap
-            // (an earlier version of this) let particles pile up faster than
-            // they could ever die out over a sustained hold, snowballing
-            // into a runaway blob that grew for as long as the ability was
-            // held and drifted well past the boundary itself. Explicitly
-            // overriding each puff particle's lifetime to a short, fixed
-            // duration and giving it a small recoil velocity kicking it back
-            // away from the wall keeps the steady-state particle count (and
-            // the effect's on-screen footprint) bounded regardless of how
-            // long the boundary contact lasts.
+            // are actually travelling, and a puff pinned to the boundary
+            // point gives a guaranteed, clearly visible "billowing against
+            // the wall" cue. Explicitly overriding each puff particle's
+            // lifetime to a short, fixed duration and giving it a small
+            // recoil velocity kicking it back away from the wall keeps the
+            // steady-state particle count (and the effect's on-screen
+            // footprint) bounded regardless of how long the boundary
+            // contact lasts.
             boundaryPuffTimer -= Time.deltaTime;
             if (boundaryPuffTimer <= 0f)
             {
@@ -186,9 +580,10 @@ namespace HeroFangame.Player
             SetCollision(mistParticles, false, null);
             SetCollision(sparkleParticles, false, null);
             SetCollision(streakParticles, false, null);
+            RefreshFrostEnd();
         }
 
-        private static void EmitAt(ParticleSystem ps, Vector2 worldPoint, Vector2 worldVelocity, float lifetime, int count)
+        private static void EmitAt(ParticleSystem ps, Vector2 worldPoint, Vector2 worldVelocity, float lifetime, int count, float size = 0f)
         {
             if (ps == null || count <= 0)
             {
@@ -196,16 +591,10 @@ namespace HeroFangame.Player
             }
 
             // EmitParams.position/velocity are interpreted in whatever space
-            // ps.main.simulationSpace is set to — for this cloud's mist and
-            // sparkle systems that's Local, meaning a raw world-space point
-            // passed straight through gets misinterpreted as a point
-            // relative to this transform (which itself follows the player
-            // and rotates 180 degrees when facing left), landing the puff
-            // far from the intended boundary point (confirmed: it put
-            // particles at screen-center when firing left instead of at the
-            // left edge). Converting explicitly via the transform makes this
-            // correct regardless of the emitter's current position/rotation
-            // or which simulation space the system is configured for.
+            // ps.main.simulationSpace is set to; converting explicitly via
+            // the transform keeps this correct regardless of the emitter's
+            // current position/rotation or which simulation space the
+            // system is configured for.
             Vector3 position;
             Vector3 velocity;
             if (ps.main.simulationSpace == ParticleSystemSimulationSpace.Local)
@@ -226,6 +615,10 @@ namespace HeroFangame.Player
                 startLifetime = lifetime,
                 applyShapeToPosition = false
             };
+            if (size > 0f)
+            {
+                emitParams.startSize = size;
+            }
             ps.Emit(emitParams, count);
         }
 
@@ -256,6 +649,30 @@ namespace HeroFangame.Player
                 collision.bounce = boundaryBounce;
                 collision.dampen = boundaryDampen;
                 collision.lifetimeLoss = boundaryLifetimeLoss;
+            }
+        }
+
+        private void BuildFrost()
+        {
+            if (frostMaterial == null)
+            {
+                return;
+            }
+            var go = new GameObject("ContactFrost");
+            go.transform.SetParent(transform, false);
+            frost = go.AddComponent<FreezeBreathContactFrost>();
+            frost.Configure(frostMaterial, frostSortingOrder, "Default");
+        }
+
+        private void OnDestroy()
+        {
+            if (gasMesh != null)
+            {
+                Destroy(gasMesh);
+            }
+            if (gasInstance != null)
+            {
+                Destroy(gasInstance);
             }
         }
     }

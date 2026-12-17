@@ -11,7 +11,12 @@ namespace HeroFangame.Player
     /// <summary>
     /// Short-to-medium range frontal cone, fired strictly horizontally
     /// (left or right, from the player's last horizontal facing — never
-    /// up/down or diagonal), exactly like Heat Vision's beam. A tap applies
+    /// up/down or diagonal), exactly like Heat Vision's beam. The cone is a
+    /// real fan-shaped sector (see <see cref="FreezeBreathShape"/>): every
+    /// breath starts as a thin sector-shaped line and holding opens it into a
+    /// wide fan whose centerline bends with the Up/Down aim; releasing
+    /// collapses it back into the thin line, which fades out. The same shape
+    /// is used for the hit test and the visuals. A tap applies
     /// a small amount of freeze exposure plus minor direct damage. Holding
     /// widens the cone and builds sustained freeze exposure (via
     /// IFreezable) while continuously draining Power. Low damage and
@@ -28,10 +33,16 @@ namespace HeroFangame.Player
     public class FreezeBreathAbility : MonoBehaviour
     {
         [Header("Cone Shape")]
+        [Tooltip("x = reach of a tap. y is unused: the breath's width now comes from the Fan Shape block (thin line -> wide fan).")]
         [SerializeField] private Vector2 tapConeSize = new Vector2(4.375f, 1.25f);
+        [Tooltip("x = reach while held. y is unused: the breath's width now comes from the Fan Shape block (thin line -> wide fan).")]
         [SerializeField] private Vector2 holdConeSize = new Vector2(6.25f, 1.75f);
         [SerializeField] private float coneOffset = 0.5f;
         [SerializeField] private LayerMask hittableLayers;
+
+        [Header("Fan Shape")]
+        [Tooltip("Thin-line-to-fan opening, curvature and wobble of the breath. The cone sizes above give the reach; this block controls how the breath opens from a thin line into the wide fan and how it bends.")]
+        [SerializeField] private FreezeBreathShapeSettings fanShape = new FreezeBreathShapeSettings();
 
         [Header("Damage & Exposure")]
         [SerializeField] private int tapDamage = 1;
@@ -45,6 +56,8 @@ namespace HeroFangame.Player
         [Header("Visuals")]
         [SerializeField] private float tapPulseDuration = 0.15f;
         [SerializeField] private FreezeBreathConeEffect coneEffect;
+        [Tooltip("Thickness of the thin probe that clips the visible breath where its core stream touches a target.")]
+        [SerializeField] private float visualClipThickness = 0.6f;
         [SerializeField] private float breathShakeDuration = 0.08f;
 
         [Header("Audio")]
@@ -85,6 +98,10 @@ namespace HeroFangame.Player
         private AbilityLock abilityLock;
         private CameraShake cameraShake;
         private AbilityAimController aimController;
+
+        private FreezeBreathShape shape;
+        private System.Func<Vector2, bool> shapeContains;
+        private float previousElevationDegrees;
 
         private bool wasHeld;
         private float tapPulseTimeRemaining;
@@ -140,6 +157,8 @@ namespace HeroFangame.Player
             }
             aimController = new AbilityAimController(aimSweepSpeedDegreesPerSecond, aimSweepAccelerationDegreesPerSecondSquared);
             pitchWobble = new AudioPitchWobble(pitchWobbleSpeed, pitchWobbleAmplitude);
+            shape = new FreezeBreathShape(fanShape);
+            shapeContains = shape.Contains;
 
             if (breathAudioSource != null) breathAudioSourceBaseVolume = breathAudioSource.volume;
             if (breathAudioSourceLayer2 != null) breathAudioSourceLayer2BaseVolume = breathAudioSourceLayer2.volume;
@@ -269,8 +288,15 @@ namespace HeroFangame.Player
 
             controller.LockMovement(this);
 
-            Vector2 origin = (Vector2)transform.position + dir * (coneOffset + size.x * 0.5f);
-            float angle = Vector2.SignedAngle(Vector2.right, dir);
+            // The breath starts as a thin sector-shaped line and opens into
+            // the full fan on its own clock as it is held (reach comes from
+            // size.x). Its centerline bends with the aim elevation and lags a
+            // sweep (see FreezeBreathShape).
+            Vector2 apex = (Vector2)transform.position + dir * coneOffset;
+            float elevation = Mathf.Atan2(dir.y, Mathf.Abs(dir.x)) * Mathf.Rad2Deg;
+            float angularVelocity = isNewActivation || Time.deltaTime <= 0.0001f ? 0f : (elevation - previousElevationDegrees) / Time.deltaTime;
+            previousElevationDegrees = elevation;
+            shape.Update(apex, dir, size.x, elevation, angularVelocity, isNewActivation, Time.deltaTime);
 
             // Freeze exposure is applied before damage (unlike Heat
             // Vision/Punch, which only ever deal damage) so an IFreezable
@@ -280,7 +306,7 @@ namespace HeroFangame.Player
             // destroyed by the chip damage before it ever got a chance to
             // freeze. Absorbed hits are nulled out of the shared buffer so
             // ApplyDamage's null-check skips them entirely.
-            var hits = AttackUtility.OverlapBox(origin, size, angle, hittableLayers, out int hitCount);
+            var hits = AttackUtility.OverlapShape(apex, shape.BroadPhaseRadius, hittableLayers, shapeContains, shape.Probes, out int hitCount);
 
             for (int i = 0; i < hitCount; i++)
             {
@@ -335,14 +361,25 @@ namespace HeroFangame.Player
             // mist wraps around the target instead of visibly passing
             // through it — same convention as HeatVisionAbility's beam
             // clipping. Damage/exposure above is unaffected: it still uses
-            // the full box, so every enemy inside it is still hit.
-            Vector2 nearEdge = (Vector2)transform.position + dir * coneOffset;
-            var probe = AttackUtility.BoxCastSinglePeek(nearEdge, new Vector2(size.y, size.y), dir, size.x, hittableLayers);
-            float visualLength = probe.DidHit ? Mathf.Max(probe.Distance, 0.5f) : size.x;
-            Vector2 visualSize = new Vector2(visualLength, size.y);
-            Vector2 visualOrigin = nearEdge + dir * (visualLength * 0.5f);
+            // the full fan, so every enemy inside it is still hit.
+            // Because the breath is now a wide fan, only its dense core
+            // stream (a thin probe walked along the bent centerline) stops the
+            // visual -- a target off to one side of a wide fan no longer
+            // shortens the whole plume.
+            var probe = PeekAlongCenterline();
+            float visualLength = probe.DidHit ? Mathf.Clamp(shape.WorldToLocal(probe.Point).x, 0.5f, size.x) : size.x;
 
-            coneEffect?.SetCone(visualOrigin, visualSize, angle, isTap);
+            coneEffect?.SetBreath(shape, visualLength, isTap);
+
+            if (probe.DidHit)
+            {
+                // Ice builds up on whatever surface the breath lands on.
+                coneEffect?.SetSurfaceContact(probe.Point, probe.Normal);
+            }
+            else
+            {
+                coneEffect?.StopSurfaceContact();
+            }
 
             if (clampedByScreen)
             {
@@ -357,6 +394,33 @@ namespace HeroFangame.Player
             {
                 coneEffect?.StopBoundaryContact();
             }
+        }
+
+        /// <summary>
+        /// Walks a thin box along the fan's bent centerline, segment by
+        /// segment, and returns the first hittable surface the core stream
+        /// touches (DidHit false if it reaches full reach unobstructed).
+        /// </summary>
+        private AttackUtility.BeamHitResult PeekAlongCenterline()
+        {
+            var thickness = new Vector2(visualClipThickness, visualClipThickness);
+            Vector2[] probes = shape.Probes;
+            AttackUtility.BeamHitResult result = default;
+            for (int i = 0; i < probes.Length - 1; i++)
+            {
+                Vector2 segment = probes[i + 1] - probes[i];
+                float length = segment.magnitude;
+                if (length < 0.0001f)
+                {
+                    continue;
+                }
+                result = AttackUtility.BoxCastSinglePeek(probes[i], thickness, segment / length, length, hittableLayers);
+                if (result.DidHit)
+                {
+                    return result;
+                }
+            }
+            return result;
         }
 
         private void StopConeVisual()
@@ -499,10 +563,30 @@ namespace HeroFangame.Player
         private void OnDrawGizmosSelected()
         {
             Vector2 facing = Application.isPlaying && controller != null ? aimController.CurrentDirection(controller.Facing) : Vector2.right;
-            Vector2 origin = (Vector2)transform.position + facing * (coneOffset + holdConeSize.x * 0.5f);
+            Vector2 apex = (Vector2)transform.position + facing * coneOffset;
+
+            // Draw the fully-opened (maximum spread) fan, straight -- the
+            // outline the breath grows toward when held.
+            var gizmoShape = new FreezeBreathShape(fanShape);
+            gizmoShape.Update(apex, facing, holdConeSize.x, 0f, 0f, true, 0f);
+            gizmoShape.SetSpread(1f);
+
+            const int segments = 16;
             Gizmos.color = Color.blue;
-            Gizmos.matrix = Matrix4x4.TRS(origin, Quaternion.Euler(0, 0, Vector2.SignedAngle(Vector2.right, facing)), Vector3.one);
-            Gizmos.DrawWireCube(Vector3.zero, holdConeSize);
+            Vector2 previousTop = gizmoShape.SampleWorld(0f, 1f);
+            Vector2 previousBottom = gizmoShape.SampleWorld(0f, -1f);
+            Gizmos.DrawLine(previousTop, previousBottom);
+            for (int i = 1; i <= segments; i++)
+            {
+                float u = i / (float)segments;
+                Vector2 top = gizmoShape.SampleWorld(u, 1f);
+                Vector2 bottom = gizmoShape.SampleWorld(u, -1f);
+                Gizmos.DrawLine(previousTop, top);
+                Gizmos.DrawLine(previousBottom, bottom);
+                previousTop = top;
+                previousBottom = bottom;
+            }
+            Gizmos.DrawLine(previousTop, previousBottom);
         }
 #endif
     }
