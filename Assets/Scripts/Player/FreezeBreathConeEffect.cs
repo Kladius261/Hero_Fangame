@@ -44,6 +44,8 @@ namespace HeroFangame.Player
         [SerializeField] private float streakEmissionRate = 130f;
 
         [Header("Particle Flow")]
+        [Tooltip("Breath reach (world units) that the particle speeds below were tuned for. Longer breaths scale them up proportionally.")]
+        [SerializeField] private float referenceReach = 4.375f;
         [SerializeField] private Vector2 mistSpeed = new Vector2(2.8f, 4.6f);
         [SerializeField] private Vector2 sparkleSpeed = new Vector2(1.5f, 3.2f);
         [SerializeField] private Vector2 streakSpeed = new Vector2(9f, 13f);
@@ -53,8 +55,19 @@ namespace HeroFangame.Player
         [Range(0f, 1f)] [SerializeField] private float bigShardChance = 0.18f;
 
         [Header("Gas Fan (procedural mesh)")]
+        [Tooltip("FreezeBreathGas material; each of the three layers gets its own instance of it.")]
         [SerializeField] private Material gasMaterial;
+        [Tooltip("Base sorting order: mist is one below, flow waves sit on it, the core stream is two above (over the mist particles).")]
         [SerializeField] private int gasSortingOrder = 2;
+        [Tooltip("Core stream length as a fraction of the breath's reach: the short, bright jet at its heart.")]
+        [Range(0.2f, 1f)] [SerializeField] private float coreLengthFraction = 0.55f;
+        [Tooltip("Core stream width as a fraction of the fan's local width.")]
+        [Range(0.1f, 1f)] [SerializeField] private float coreWidthFraction = 0.34f;
+        [Tooltip("The core never gets thinner than this half-width (world units), so it still reads while the breath is a thin line.")]
+        [SerializeField] private float coreMinHalfWidth = 0.07f;
+        [Tooltip("Frost mist volume length / width relative to the fan: slightly larger so the cloud overflows the streamers.")]
+        [SerializeField] private float mistLengthScale = 1.06f;
+        [SerializeField] private float mistWidthScale = 1.12f;
         [Range(8, 64)] [SerializeField] private int gasColumns = 30;
         [Range(4, 24)] [SerializeField] private int gasRows = 12;
         [Tooltip("How quickly the fan's reach shoots out from the mouth when the breath starts (the 'initial burst').")]
@@ -85,6 +98,8 @@ namespace HeroFangame.Player
         [SerializeField] private float boundaryPuffRecoilSpeed = 1.5f;
         [SerializeField] private float boundaryPuffJitter = 0.4f;
 
+        private static readonly int LayerId = Shader.PropertyToID("_Layer");
+        private static readonly int LengthScaleId = Shader.PropertyToID("_LengthScale");
         private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
         private static readonly int SpreadId = Shader.PropertyToID("_Spread");
         private static readonly int WaveFreqId = Shader.PropertyToID("_WaveFreq");
@@ -110,12 +125,7 @@ namespace HeroFangame.Player
         private float sparkleAccumulator;
         private float streakAccumulator;
 
-        private Mesh gasMesh;
-        private MeshRenderer gasRenderer;
-        private Material gasInstance;
-        private Vector3[] gasVertices;
-        private Vector2[] gasUvs;
-        private Vector2[] gasUvws;
+        private GasLayer[] gasLayers;
 
         private FreezeBreathContactFrost frost;
         private int surfaceContactFrame = -1;
@@ -270,6 +280,22 @@ namespace HeroFangame.Player
         // Gas fan mesh
         // ---------------------------------------------------------------
 
+        private sealed class GasLayer
+        {
+            public string name;
+            public float layerId;
+            public float lengthScale = 1f;
+            public float widthScale = 1f;
+            public float minHalfWidth;
+            public int sortingOrder;
+            public Mesh mesh;
+            public MeshRenderer renderer;
+            public Material material;
+            public Vector3[] vertices;
+            public Vector2[] uvs;
+            public Vector2[] uvws;
+        }
+
         private void BuildGasMesh()
         {
             if (gasMaterial == null)
@@ -277,13 +303,19 @@ namespace HeroFangame.Player
                 return;
             }
 
+            // Three stacked layers over the same bent fan (see FreezeBreathGas):
+            // frost mist (wide volume), flow waves (wind streamers), core stream
+            // (short, bright jet on top).
+            gasLayers = new[]
+            {
+                new GasLayer { name = "FrostMist", layerId = 0f, lengthScale = mistLengthScale, widthScale = mistWidthScale, sortingOrder = gasSortingOrder - 1 },
+                new GasLayer { name = "FlowWaves", layerId = 1f, lengthScale = 1f, widthScale = 1f, sortingOrder = gasSortingOrder },
+                new GasLayer { name = "CoreStream", layerId = 2f, lengthScale = coreLengthFraction, widthScale = coreWidthFraction, minHalfWidth = coreMinHalfWidth, sortingOrder = gasSortingOrder + 2 },
+            };
+
             int columns = gasColumns;
             int rows = gasRows;
             int vertexCount = (columns + 1) * (rows + 1);
-            gasVertices = new Vector3[vertexCount];
-            gasUvs = new Vector2[vertexCount];
-            gasUvws = new Vector2[vertexCount];
-
             var triangles = new int[columns * rows * 6];
             int ti = 0;
             for (int c = 0; c < columns; c++)
@@ -299,70 +331,90 @@ namespace HeroFangame.Player
                 }
             }
 
-            gasMesh = new Mesh { name = "FreezeBreathGasFan" };
-            gasMesh.MarkDynamic();
-            gasMesh.vertices = gasVertices;
-            gasMesh.uv = gasUvs;
-            gasMesh.uv2 = gasUvws;
-            gasMesh.triangles = triangles;
+            foreach (var layer in gasLayers)
+            {
+                layer.vertices = new Vector3[vertexCount];
+                layer.uvs = new Vector2[vertexCount];
+                layer.uvws = new Vector2[vertexCount];
 
-            var go = new GameObject("GasFan");
-            go.transform.SetParent(transform, false);
-            go.AddComponent<MeshFilter>().sharedMesh = gasMesh;
-            gasRenderer = go.AddComponent<MeshRenderer>();
-            gasInstance = new Material(gasMaterial);
-            gasRenderer.sharedMaterial = gasInstance;
-            gasRenderer.sortingOrder = gasSortingOrder;
-            gasRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            gasRenderer.receiveShadows = false;
-            gasRenderer.enabled = false;
+                layer.mesh = new Mesh { name = "FreezeBreath" + layer.name };
+                layer.mesh.MarkDynamic();
+                layer.mesh.vertices = layer.vertices;
+                layer.mesh.uv = layer.uvs;
+                layer.mesh.uv2 = layer.uvws;
+                layer.mesh.triangles = triangles;
+
+                var go = new GameObject(layer.name);
+                go.transform.SetParent(transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = layer.mesh;
+                layer.renderer = go.AddComponent<MeshRenderer>();
+                layer.material = new Material(gasMaterial);
+                layer.material.SetFloat(LayerId, layer.layerId);
+                layer.material.SetFloat(LengthScaleId, layer.lengthScale);
+                layer.renderer.sharedMaterial = layer.material;
+                layer.renderer.sortingOrder = layer.sortingOrder;
+                layer.renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                layer.renderer.receiveShadows = false;
+                layer.renderer.enabled = false;
+            }
         }
 
         private void RebuildGas()
         {
-            if (gasMesh == null)
+            if (gasLayers == null)
             {
                 return;
             }
             if (fade <= 0f)
             {
-                gasRenderer.enabled = false;
+                foreach (var layer in gasLayers)
+                {
+                    layer.renderer.enabled = false;
+                }
                 return;
             }
 
-            float reach = drawReach;
             int columns = gasColumns;
             int rows = gasRows;
-
-            for (int c = 0; c <= columns; c++)
-            {
-                float u = c / (float)columns;
-                float x = u * reach;
-                float halfWidth = shape.HalfWidth(x);
-                float center = shape.CenterOffset(x) + shape.Wobble(x);
-                for (int r = 0; r <= rows; r++)
-                {
-                    float v = -1f + 2f * r / rows;
-                    int i = c * (rows + 1) + r;
-                    gasVertices[i] = new Vector3(x, center + v * halfWidth, 0f);
-                    gasUvs[i] = new Vector2(u, v);
-                    gasUvws[i] = new Vector2(x, v * halfWidth);
-                }
-            }
-
-            gasMesh.vertices = gasVertices;
-            gasMesh.uv = gasUvs;
-            gasMesh.uv2 = gasUvws;
-            gasMesh.RecalculateBounds();
-
             var settings = shape.Settings;
             float smoothFade = fade * fade * (3f - 2f * fade);
-            gasInstance.SetFloat(IntensityId, smoothFade);
-            gasInstance.SetFloat(SpreadId, shape.Spread);
-            gasInstance.SetFloat(WaveFreqId, settings.wobbleWaves);
-            gasInstance.SetFloat(WavePhaseId, shape.WavePhase);
-            gasInstance.SetFloat(WaveAmpId, 0.05f + 0.13f * shape.WobbleEnergy);
-            gasRenderer.enabled = true;
+
+            foreach (var layer in gasLayers)
+            {
+                float reach = drawReach * layer.lengthScale;
+                for (int c = 0; c <= columns; c++)
+                {
+                    float u = c / (float)columns;
+                    float x = u * reach;
+                    float fanHalfWidth = shape.HalfWidth(x);
+                    float halfWidth = Mathf.Max(fanHalfWidth * layer.widthScale, layer.minHalfWidth);
+                    if (layer.widthScale < 1f)
+                    {
+                        halfWidth = Mathf.Min(halfWidth, fanHalfWidth);
+                    }
+                    float center = shape.CenterOffset(x) + shape.Wobble(x);
+                    for (int r = 0; r <= rows; r++)
+                    {
+                        float v = -1f + 2f * r / rows;
+                        int i = c * (rows + 1) + r;
+                        layer.vertices[i] = new Vector3(x, center + v * halfWidth, 0f);
+                        layer.uvs[i] = new Vector2(u, v);
+                        layer.uvws[i] = new Vector2(x, v * halfWidth);
+                    }
+                }
+
+                layer.mesh.vertices = layer.vertices;
+                layer.mesh.uv = layer.uvs;
+                layer.mesh.uv2 = layer.uvws;
+                layer.mesh.RecalculateBounds();
+
+                layer.material.SetFloat(IntensityId, smoothFade);
+                layer.material.SetFloat(SpreadId, shape.Spread);
+                layer.material.SetFloat(WaveFreqId, settings.wobbleWaves);
+                layer.material.SetFloat(WavePhaseId, shape.WavePhase);
+                layer.material.SetFloat(WaveAmpId, 0.05f + 0.13f * shape.WobbleEnergy);
+                layer.renderer.enabled = true;
+            }
         }
 
         // ---------------------------------------------------------------
@@ -425,6 +477,12 @@ namespace HeroFangame.Player
             return Mathf.Clamp01(drawReach / shape.Reach);
         }
 
+        /// <summary>Particles travel proportionally faster when the breath is longer, so they still cover the whole fan.</summary>
+        private float SpeedScale()
+        {
+            return Mathf.Max(0.6f, shape.Reach / Mathf.Max(0.1f, referenceReach));
+        }
+
         /// <summary>Mist puff size multiplier: small while the breath is a thin line, full size once it has opened.</summary>
         private float ThinScale()
         {
@@ -450,7 +508,7 @@ namespace HeroFangame.Player
                 return;
             }
             PickFanPoint(0f, 1f, 0.95f, out var pos, out var heading, out float u, out float v, out float travelLeft);
-            float speed = Random.Range(mistSpeed.x, mistSpeed.y);
+            float speed = Random.Range(mistSpeed.x, mistSpeed.y) * SpeedScale();
             Vector2 side = new Vector2(-heading.y, heading.x);
             Vector2 velocity = heading * speed + side * (v * lateralSpreadSpeed * (0.3f + shape.Spread));
             float life = Mathf.Min(Random.Range(0.55f, 0.95f), travelLeft / speed + 0.12f);
@@ -464,13 +522,13 @@ namespace HeroFangame.Player
                 return;
             }
             PickFanPoint(0.05f, 1f, 0.95f, out var pos, out var heading, out float u, out float v, out float travelLeft);
-            float speed = Random.Range(sparkleSpeed.x, sparkleSpeed.y);
+            float speed = Random.Range(sparkleSpeed.x, sparkleSpeed.y) * SpeedScale();
             Vector2 side = new Vector2(-heading.y, heading.x);
             Vector2 velocity = heading * speed + side * (v * lateralSpreadSpeed * 0.8f + Random.Range(-0.4f, 0.4f));
             float life = Mathf.Min(Random.Range(0.5f, 0.95f), travelLeft / speed + 0.2f);
             bool big = Random.value < bigShardChance;
-            float size = big ? Random.Range(0.22f, 0.36f) : Random.Range(0.08f, 0.2f);
-            EmitAt(sparkleParticles, pos, velocity, Mathf.Max(0.2f, life), 1, size);
+            float size = big ? Random.Range(0.36f, 0.58f) : Random.Range(0.18f, 0.32f);
+            EmitAt(sparkleParticles, pos, velocity, Mathf.Max(0.2f, life), 1, size, Random.Range(80f, 220f) * (Random.value < 0.5f ? -1f : 1f));
         }
 
         private void EmitStreak()
@@ -480,7 +538,7 @@ namespace HeroFangame.Player
                 return;
             }
             PickFanPoint(0f, 0.55f, 0.8f, out var pos, out var heading, out float u, out float v, out float travelLeft);
-            float speed = Random.Range(streakSpeed.x, streakSpeed.y);
+            float speed = Random.Range(streakSpeed.x, streakSpeed.y) * SpeedScale();
             Vector2 side = new Vector2(-heading.y, heading.x);
             Vector2 velocity = heading * speed + side * (v * lateralSpreadSpeed * 0.6f);
             float life = Mathf.Min(Random.Range(0.3f, 0.45f), travelLeft / speed + 0.05f);
@@ -497,7 +555,7 @@ namespace HeroFangame.Player
                 Vector2 pos = shape.SampleWorld(u, v);
                 Vector2 heading = shape.HeadingAt(u * shape.Reach);
                 Vector2 side = new Vector2(-heading.y, heading.x);
-                Vector2 velocity = heading * Random.Range(mistSpeed.x * 0.8f, mistSpeed.y * 1.4f) + side * v * lateralSpreadSpeed;
+                Vector2 velocity = heading * Random.Range(mistSpeed.x * 0.8f, mistSpeed.y * 1.4f) * SpeedScale() + side * v * lateralSpreadSpeed;
                 EmitAt(mistParticles, pos, velocity, Random.Range(0.4f, 0.8f), 1, Random.Range(0.4f, 0.75f) * ThinScale());
             }
             for (int i = 0; i < tapBurstCount / 4; i++)
@@ -583,7 +641,7 @@ namespace HeroFangame.Player
             RefreshFrostEnd();
         }
 
-        private static void EmitAt(ParticleSystem ps, Vector2 worldPoint, Vector2 worldVelocity, float lifetime, int count, float size = 0f)
+        private static void EmitAt(ParticleSystem ps, Vector2 worldPoint, Vector2 worldVelocity, float lifetime, int count, float size = 0f, float spinDegreesPerSecond = 0f)
         {
             if (ps == null || count <= 0)
             {
@@ -615,6 +673,11 @@ namespace HeroFangame.Player
                 startLifetime = lifetime,
                 applyShapeToPosition = false
             };
+            if (spinDegreesPerSecond != 0f)
+            {
+                emitParams.rotation = Random.Range(0f, 360f);
+                emitParams.angularVelocity = spinDegreesPerSecond;
+            }
             if (size > 0f)
             {
                 emitParams.startSize = size;
@@ -666,13 +729,20 @@ namespace HeroFangame.Player
 
         private void OnDestroy()
         {
-            if (gasMesh != null)
+            if (gasLayers == null)
             {
-                Destroy(gasMesh);
+                return;
             }
-            if (gasInstance != null)
+            foreach (var layer in gasLayers)
             {
-                Destroy(gasInstance);
+                if (layer.mesh != null)
+                {
+                    Destroy(layer.mesh);
+                }
+                if (layer.material != null)
+                {
+                    Destroy(layer.material);
+                }
             }
         }
     }
