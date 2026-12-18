@@ -214,7 +214,11 @@ namespace HeroFangame.Player
             else if (isHeld && wasHeld)
             {
                 float drained = power.DrainOverTime(holdPowerCostPerSecond);
-                if (drained > 0f)
+
+                // Nothing drains on a zero-length frame (HitStop, e.g. from
+                // a frozen explosive this breath just detonated), so also
+                // check the gauge itself -- same as HeatVisionAbility.
+                if (drained > 0f || power.Current > 0f)
                 {
                     ApplyCone(holdConeSize, 0, holdExposurePerSecond * Time.deltaTime, isTap: false, isNewActivation: false);
                     activatedThisFrame = true;
@@ -255,11 +259,11 @@ namespace HeroFangame.Player
             float initialAngle = 0f;
             if (isNewActivation)
             {
-                float horizontalSign = controller.Facing.x < 0f ? -1f : 1f;
+                float horizontalSign = controller.HorizontalFacing.x < 0f ? -1f : 1f;
                 float maxDistance = Mathf.Min(maxReach, CameraViewBounds.GetDistanceToEdge(transform.position.x, horizontalSign));
-                initialAngle = AbilityAimController.FindAutoAimAngleDegrees(transform.position, controller.Facing, maxDistance, hittableLayers);
+                initialAngle = AbilityAimController.FindAutoAimAngleDegrees(transform.position, controller.HorizontalFacing, maxDistance, hittableLayers);
             }
-            return aimController.Resolve(isNewActivation, initialAngle, input.MoveInput, controller.Facing, Time.deltaTime);
+            return aimController.Resolve(isNewActivation, initialAngle, input.MoveInput, controller.HorizontalFacing, Time.deltaTime);
         }
 
         private void ApplyCone(Vector2 size, int damage, float exposure, bool isTap, bool isNewActivation)
@@ -562,7 +566,7 @@ namespace HeroFangame.Player
 #if UNITY_EDITOR
         private void OnDrawGizmosSelected()
         {
-            Vector2 facing = Application.isPlaying && controller != null ? aimController.CurrentDirection(controller.Facing) : Vector2.right;
+            Vector2 facing = Application.isPlaying && controller != null ? aimController.CurrentDirection(controller.HorizontalFacing) : Vector2.right;
             Vector2 apex = (Vector2)transform.position + facing * coneOffset;
 
             // Draw the fully-opened (maximum spread) fan, straight -- the

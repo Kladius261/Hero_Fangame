@@ -18,8 +18,13 @@ namespace HeroFangame.Player
         [SerializeField] private float moveSpeed = 6f;
         [SerializeField] private float grabStanceMoveSpeedMultiplier = 0.75f;
 
+        // Sideways share of the (normalized) move input needed to turn: about
+        // 17 degrees off vertical.
+        private const float MinSidewaysToTurn = 0.3f;
+
         private Rigidbody2D rb;
         private PlayerInputHandler input;
+        private RigidbodyConstraints2D unlockedConstraints;
 
         // Multiple abilities (Heat Vision, Freeze Breath, ...) can each want
         // to lock movement at once. Tracking requesters individually (rather
@@ -28,19 +33,46 @@ namespace HeroFangame.Player
         // lock, regardless of Update() execution order between them.
         private readonly HashSet<object> movementLockers = new HashSet<object>();
 
+        /// <summary>
+        /// 8-way direction of the last movement input, including straight
+        /// up/down -- what punches and throws aim along.
+        /// </summary>
         public Vector2 Facing { get; private set; } = Vector2.right;
+
+        /// <summary>
+        /// Which side the character faces: always Vector2.left or
+        /// Vector2.right, and only changed by input that actually leans
+        /// sideways, so Up/Down never turn the character around. Heat Vision,
+        /// Freeze Breath and the Dash fire along this.
+        /// </summary>
+        public Vector2 HorizontalFacing { get; private set; } = Vector2.right;
+
         public bool IsMovementLocked => movementLockers.Count > 0;
         public bool IsFlightMode { get; private set; }
         public bool IsGrabStance { get; private set; }
 
+        /// <summary>
+        /// Stops input-driven movement and anchors the body in place, so
+        /// nothing that bumps into the player (wandering enemies, etc.) can
+        /// push it off its spot until every requester has unlocked. Zeroing
+        /// velocity alone isn't enough: the physics solver would still shove
+        /// a Dynamic body around on contact.
+        /// </summary>
         public void LockMovement(object requester)
         {
-            movementLockers.Add(requester);
+            if (movementLockers.Add(requester) && movementLockers.Count == 1)
+            {
+                rb.linearVelocity = Vector2.zero;
+                rb.constraints = unlockedConstraints | RigidbodyConstraints2D.FreezePosition;
+            }
         }
 
         public void UnlockMovement(object requester)
         {
-            movementLockers.Remove(requester);
+            if (movementLockers.Remove(requester) && movementLockers.Count == 0)
+            {
+                rb.constraints = unlockedConstraints;
+            }
         }
 
         public void SetFlightMode(bool active)
@@ -75,6 +107,7 @@ namespace HeroFangame.Player
         {
             rb = GetComponent<Rigidbody2D>();
             rb.gravityScale = 0f;
+            unlockedConstraints = rb.constraints;
             input = GetComponent<PlayerInputHandler>();
         }
 
@@ -84,6 +117,13 @@ namespace HeroFangame.Player
             if (!IsMovementLocked && move.sqrMagnitude > 0.0001f)
             {
                 Facing = move.normalized;
+
+                // The margin keeps an analog stick pushed not-quite-straight
+                // up or down from counting as a turn.
+                if (Mathf.Abs(Facing.x) > MinSidewaysToTurn)
+                {
+                    HorizontalFacing = Facing.x < 0f ? Vector2.left : Vector2.right;
+                }
             }
         }
 

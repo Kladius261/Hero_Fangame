@@ -230,7 +230,12 @@ namespace HeroFangame.Player
                 // damage + knockback to everyone in the beam on the tick
                 // cadence.
                 float drained = power.DrainOverTime(holdPowerCostPerSecond);
-                if (drained > 0f)
+
+                // Nothing drains on a zero-length frame (HitStop, e.g. from
+                // an explosive this beam just destroyed), so also check the
+                // gauge itself -- otherwise the beam would cut out and
+                // re-fire as a new tap, losing the player's aim and facing.
+                if (drained > 0f || power.Current > 0f)
                 {
                     tickTimer -= Time.deltaTime;
                     bool doDamageTick = tickTimer <= 0f;
@@ -332,11 +337,11 @@ namespace HeroFangame.Player
             float initialAngle = 0f;
             if (isNewActivation)
             {
-                float horizontalSign = controller.Facing.x < 0f ? -1f : 1f;
+                float horizontalSign = controller.HorizontalFacing.x < 0f ? -1f : 1f;
                 float maxDistance = Mathf.Min(beamRange, CameraViewBounds.GetDistanceToEdge(transform.position.x, horizontalSign));
-                initialAngle = AbilityAimController.FindAutoAimAngleDegrees(transform.position, controller.Facing, maxDistance, hittableLayers);
+                initialAngle = AbilityAimController.FindAutoAimAngleDegrees(transform.position, controller.HorizontalFacing, maxDistance, hittableLayers);
             }
-            return aimController.Resolve(isNewActivation, initialAngle, input.MoveInput, controller.Facing, Time.deltaTime);
+            return aimController.Resolve(isNewActivation, initialAngle, input.MoveInput, controller.HorizontalFacing, Time.deltaTime);
         }
 
         private void FireTap()
@@ -688,7 +693,7 @@ namespace HeroFangame.Player
 #if UNITY_EDITOR
         private void OnDrawGizmosSelected()
         {
-            Vector2 facing = Application.isPlaying && controller != null ? aimController.CurrentDirection(controller.Facing) : Vector2.right;
+            Vector2 facing = Application.isPlaying && controller != null ? aimController.CurrentDirection(controller.HorizontalFacing) : Vector2.right;
             Vector2 origin = (Vector2)transform.position + facing * beamOffset;
             Vector2 end = origin + facing * beamRange;
             float angle = Vector2.SignedAngle(Vector2.right, facing);

@@ -185,7 +185,7 @@ namespace HeroFangame.Player
             {
                 return Vector2.left;
             }
-            return controller.Facing.x < 0f ? Vector2.left : Vector2.right;
+            return controller.HorizontalFacing;
         }
 
         private void EnterDash()
