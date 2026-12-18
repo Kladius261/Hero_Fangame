@@ -2413,10 +2413,15 @@ MonoBehaviour:
   gasMaterial: {fileID: 2100000, guid: 3c1f0d2eb85be3c409863fdba15f7116, type: 2}
   gasSortingOrder: 2
   coreLengthFraction: 0.55
-  coreWidthFraction: 0.34
+  coreWidthFraction: 0.26
   coreMinHalfWidth: 0.07
   mistLengthScale: 1.06
-  mistWidthScale: 1.12
+  mistWidthScale: 1.32
+  middleMistLengthScale: 0.94
+  middleMistWidthScale: 0.92
+  innerMistLengthScale: 0.8
+  innerMistWidthScale: 0.6
+  waveWidthScale: 1.18
   gasColumns: 30
   gasRows: 12
   growDuration: 0.12

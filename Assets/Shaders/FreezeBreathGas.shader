@@ -2,8 +2,10 @@
 //
 // One shader, three stacked layers (picked by _Layer), each drawn on its own
 // mesh that follows the same bent fan:
-//   0  Frost mist   - the wide, billowing, translucent volume of the gas.
-//   1  Flow waves   - wobbly streamers riding the wind, curving with the aim.
+//   0  Frost mist   - three nested billowing clouds (outer, middle, inner) that
+//                     get narrower, brighter and clearer toward the middle.
+//   1  Flow waves   - separate wind strands coiling around the core and mist
+//                     (drawn twice: the far halves behind, the near halves in front).
 //   2  Core stream  - the short, hot, bright jet at the heart of the breath.
 //
 // uv0 = (u, v): u runs 0 (mouth) -> 1 (end of THIS layer's mesh), v runs
@@ -21,6 +23,8 @@ Shader "HeroFangame/FreezeBreathGas"
         [HDR] _RimColor ("Rim Color", Color) = (1.0, 2.0, 3.2, 1)
         _Layer ("Layer (0 mist, 1 waves, 2 core)", Float) = 0
         _LengthScale ("Layer Length / Full Length", Float) = 1
+        _WaveSide ("Wave Side (-1 back, 1 front)", Float) = 1
+        _MistTier ("Mist Tier (0 outer, 1 middle, 2 inner)", Float) = 0
         _Intensity ("Intensity (0-1)", Range(0, 1)) = 1
         _Spread ("Spread (0 = thin line, 1 = fan)", Range(0, 1)) = 0
         _NoiseScale ("Noise Scale", Float) = 0.9
@@ -64,6 +68,8 @@ Shader "HeroFangame/FreezeBreathGas"
                 half4 _RimColor;
                 float _Layer;
                 float _LengthScale;
+                float _WaveSide;
+                float _MistTier;
                 float _Intensity;
                 float _Spread;
                 float _NoiseScale;
@@ -79,6 +85,7 @@ Shader "HeroFangame/FreezeBreathGas"
                 float3 positionOS : POSITION;
                 float2 uv : TEXCOORD0;
                 float2 uvw : TEXCOORD1;
+                float2 uvh : TEXCOORD2;
             };
 
             struct Varyings
@@ -86,6 +93,7 @@ Shader "HeroFangame/FreezeBreathGas"
                 float4 positionCS : SV_POSITION;
                 float2 uv : TEXCOORD0;
                 float2 uvw : TEXCOORD1;
+                float2 uvh : TEXCOORD2;
             };
 
             Varyings vert(Attributes input)
@@ -94,6 +102,7 @@ Shader "HeroFangame/FreezeBreathGas"
                 output.positionCS = TransformObjectToHClip(input.positionOS);
                 output.uv = input.uv;
                 output.uvw = input.uvw;
+                output.uvh = input.uvh;
                 return output;
             }
 
@@ -130,85 +139,179 @@ Shader "HeroFangame/FreezeBreathGas"
                 return v;
             }
 
+            // Cellular "puff" noise: 1 at the middle of a round lump, falling off
+            // toward the creases between lumps. Gives smoke its cauliflower edge.
+            float puffs(float2 p, float time)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                float nearest = 1.5;
+                [unroll]
+                for (int y = -1; y <= 1; y++)
+                {
+                    [unroll]
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        float2 cell = float2(x, y);
+                        float h = hash21(i + cell);
+                        float h2 = hash21(i + cell + 37.2);
+                        // Each lump churns slowly around its own cell.
+                        float2 centre = cell + 0.5 + 0.35 * sin(time + 6.2832 * float2(h, h2));
+                        nearest = min(nearest, length(centre - f));
+                    }
+                }
+                return saturate(1.0 - nearest);
+            }
+
             // ---------------------------------------------------------------
-            // Layer 0: frost mist -- the billowing volume of the gas.
+            // Layer 0: frost mist -- the billowing volume of the gas, drawn as
+            // three nested clouds (_MistTier 0 outer, 1 middle, 2 inner). Each
+            // one further in is narrower, brighter and crisper edged, and
+            // scrolls at its own speed, which gives the plume its depth.
             // ---------------------------------------------------------------
             half4 MistLayer(Varyings i)
             {
                 float u = i.uv.x;
-                float av = abs(i.uv.y);
+                float v = i.uv.y;
                 float t = _Time.y;
+                float tier = saturate(_MistTier * 0.5);      // 0 outer .. 1 inner
+                float mid = saturate(1.0 - abs(_MistTier - 1.0));
+                float inner = saturate(_MistTier - 1.0);
+                float outer = saturate(1.0 - _MistTier);
 
-                // Fine turbulence streaming out of the mouth, domain-warped so it billows...
-                float2 np = float2(i.uvw.x * _NoiseScale - t * _FlowSpeed, i.uvw.y * _NoiseScale);
+                // Lump size and drift speed differ per tier (parallax).
+                float cellScale = outer * 1.15 + mid * 1.45 + inner * 1.8;
+                float speed = outer * 2.4 + mid * 3.6 + inner * 5.2;
+                float2 wp = float2(i.uvw.x - t * speed, i.uvw.y) * cellScale + _MistTier * 11.3;
+
+                float2 np = float2(i.uvw.x * _NoiseScale - t * _FlowSpeed, i.uvw.y * _NoiseScale) + _MistTier * 5.7;
                 float warp = vnoise(np * 0.5 + float2(0.0, t * 0.35));
                 float n = fbm(np + warp * 1.8);
 
-                // ...plus big slow puffs that give the cloud its volume, growing as it spreads.
-                float2 pp = float2(i.uvw.x * 0.32 - t * 1.4, i.uvw.y * 0.32);
-                float puff = vnoise(pp + warp);
-                float streak = vnoise(float2(i.uvw.x * _NoiseScale * 0.3 - t * _FlowSpeed * 1.4, i.uvw.y * _NoiseScale * 2.6));
+                float big = puffs(wp * 0.8 + warp * 0.6, t * 0.9);
+                float small = puffs(wp * 1.9 + warp, t * 1.4);
+                float lumps = saturate(big * 0.72 + small * 0.45);
 
-                float edgeNoise = (n - 0.5) * 0.6 + (puff - 0.5) * 0.5;
-                float edge = 1.0 - smoothstep(0.5, 1.0, av + edgeNoise);
-                float lenMask = smoothstep(0.0, 0.05, u)
-                              * (1.0 - smoothstep(0.6, 1.0, u + edgeNoise * 0.7))
-                              * (1.0 - smoothstep(0.82, 1.0, u));
+                // Rounded, lumpy outline: distance from the plume's axis, closing
+                // into a domed head at the tip.
+                float head = max(0.0, (u - 0.66) / 0.34);
+                float dist = length(float2(head * 1.1, v * 1.22)) + (0.55 - lumps) * 0.5 + (n - 0.5) * 0.14;
 
-                // Densest along the middle of the fan, thinning toward the rim and the tip.
-                float centerDense = 1.0 - 0.55 * smoothstep(0.0, 1.0, av);
-                float tipFade = 1.0 - 0.45 * u;
-                float wisp = smoothstep(0.18, 0.8, n) * (0.55 + 0.9 * streak);
-                float volume = (0.22 + 0.78 * wisp) * (0.7 + 0.6 * puff);
-                float body = edge * lenMask * volume * centerDense * tipFade;
+                float softness = outer * 0.42 + mid * 0.22 + inner * 0.13;
+                float shell = 1.0 - smoothstep(0.96 - softness, 0.96, dist);
+                float lenMask = smoothstep(0.0, 0.05, u) * (1.0 - smoothstep(0.9, 1.0, u));
+                float cloud = shell * lenMask;
 
-                // Crisp pale rim so the sector outline still reads.
-                float rim = smoothstep(0.8, 0.96, av) * (1.0 - smoothstep(0.96, 1.0, av));
-                rim *= lenMask * (0.3 + 0.7 * n) * lerp(0.25, 1.0, _Spread);
+                // Cumulus shading: lump crowns catch light, creases stay dim.
+                float shade = 0.55 + 0.75 * lumps + 0.35 * (n - 0.5);
+                // A lit band just inside the outline separates this cloud from the one behind it.
+                float lip = smoothstep(0.96 - softness - 0.28, 0.96 - softness, dist) * shell;
+                lip *= lerp(0.35, 1.0, _Spread);
 
-                float3 color = body * _BodyColor.rgb * 1.15 + rim * _RimColor.rgb * 1.2;
-                float alpha = saturate(body * 0.62 + rim * 0.1);
+                float3 tint = outer * _BodyColor.rgb * 0.42
+                            + mid * _BodyColor.rgb * float3(0.82, 0.74, 0.66)
+                            + inner * lerp(_BodyColor.rgb, _CoreColor.rgb, 0.3) * 0.47;
+                float opacity = outer * 0.42 + mid * 0.55 + inner * 0.62;
+                float tipFade = 1.0 - 0.35 * u * (1.0 - tier * 0.5);
+
+                // Ordinary alpha compositing (not additive), so each inner cloud
+                // sits in front of the one around it instead of summing to white.
+                float alpha = saturate(cloud * opacity * (0.6 + 0.6 * lumps) * tipFade);
+                float3 color = tint * (shade * alpha * (1.0 + 0.1 * tier) + cloud * lip * (0.1 + 0.08 * tier));
                 return half4(color * _Intensity, alpha * _Intensity);
             }
 
             // ---------------------------------------------------------------
-            // Layer 1: flow waves -- wobbly wind streamers across the fan.
+            // Layer 1: flow waves -- separate wind strands of different
+            // origins, thicknesses and opacities, coiling around the core.
+            // Each strand is a flattened helix: the half turning toward the
+            // viewer is drawn on the front mesh (_WaveSide = 1, over the core),
+            // the half turning away on the back mesh (_WaveSide = -1, under it).
             // ---------------------------------------------------------------
+            #define STRAND_COUNT 7
+
+            // x = origin along the breath, y = end, z = lateral offset (v), w = coil radius (v)
+            static const float4 kStrandPath[STRAND_COUNT] =
+            {
+                float4(0.02, 0.76,  0.00, 0.46),
+                float4(0.06, 0.95,  0.08, 0.58),
+                float4(0.19, 0.99, -0.42, 0.33),
+                float4(0.28, 1.00,  0.44, 0.31),
+                float4(0.43, 1.00,  0.14, 0.52),
+                float4(0.33, 0.99, -0.54, 0.26),
+                float4(0.12, 0.82,  0.26, 0.40)
+            };
+
+            // x = coils along the breath, y = phase, z = thickness (world units), w = opacity
+            static const float4 kStrandLook[STRAND_COUNT] =
+            {
+                float4(1.15, 0.0, 0.095, 1.00),
+                float4(0.90, 3.1, 0.190, 0.45),
+                float4(1.40, 1.2, 0.078, 0.90),
+                float4(1.10, 4.2, 0.140, 0.62),
+                float4(1.45, 0.8, 0.085, 0.78),
+                float4(0.95, 5.3, 0.230, 0.30),
+                float4(1.30, 5.9, 0.064, 0.70)
+            };
+
             half4 WaveLayer(Varyings i)
             {
                 float u = i.uv.x;
                 float v = i.uv.y;
                 float gu = u * _LengthScale;
+                float halfWidth = i.uvh.x;
                 float t = _Time.y;
 
-                float n = vnoise(float2(i.uvw.x * 0.9 - t * 2.5, i.uvw.y * 0.9));
-                float envelope = smoothstep(0.0, 0.25, gu);
-                float crest = gu * _WaveFreq * 6.2832 - _WavePhase;
+                float n = vnoise(float2(i.uvw.x * 1.1 - t * 3.0, i.uvw.y * 1.6));
+                float open = lerp(0.6, 1.0, _Spread);
+                // Extra coil while the aim is sweeping.
+                float energy = saturate((_WaveAmp - 0.05) / 0.13);
 
                 float lines = 0.0;
                 [unroll]
-                for (int k = 0; k < 5; k++)
+                for (int k = 0; k < STRAND_COUNT; k++)
                 {
                     float fk = (float)k;
-                    float side = (fk - 2.0) * 0.5;
-                    // Streamers fan out with the breath and swell as they travel.
-                    float lineOffset = side * 0.82 * lerp(0.3, 1.0, gu) * lerp(0.55, 1.0, _Spread);
-                    float amp = _WaveAmp * (0.7 + 1.1 * gu) + 0.025;
-                    float s = sin(crest * (1.0 + 0.18 * fk) + fk * 2.094 + side * 1.3) * amp * envelope;
-                    float d = v - (lineOffset + s);
-                    float width = 0.03 + 0.03 * gu;
-                    float dn = d / width;
+                    float4 path = kStrandPath[k];
+                    float4 look = kStrandLook[k];
 
-                    // Each streamer starts and ends at its own distance, and carries bright
-                    // packets that slide outward so the wind visibly flows.
-                    float startFade = smoothstep(0.03 + 0.03 * fk, 0.2 + 0.03 * fk, gu);
-                    float endFade = 1.0 - smoothstep(0.55 + 0.09 * (2.0 - abs(side) * 2.0), 0.97, gu);
-                    float packet = 0.55 + 0.45 * sin(gu * 17.0 - t * 9.0 + fk * 1.9);
-                    lines += exp(-dn * dn) * startFade * endFade * packet * (0.6 + 0.5 * n);
+                    // Origins drift back and forth so no strand is nailed to one spot.
+                    float origin = path.x + 0.045 * sin(t * (1.3 + 0.17 * fk) + fk * 2.3);
+                    float life = saturate((gu - origin) / max(0.05, path.y - origin));
+                    float taper = smoothstep(0.0, 0.25, life) * (1.0 - smoothstep(0.6, 1.0, life));
+
+                    float theta = gu * look.x * 6.2832 - _WavePhase * (0.55 + 0.05 * fk) + look.y;
+                    float radius = path.w * (1.0 + 0.45 * energy) * open;
+                    float lateral = path.z * open * lerp(0.75, 1.0, gu) + radius * sin(theta)
+                                  + 0.05 * open * sin(theta * 2.3 + look.y * 3.0);
+
+                    float front = smoothstep(-0.3, 0.3, cos(theta));
+                    float side = _WaveSide > 0.0 ? front : 1.0 - front;
+
+                    // Thickness is in world units, so strands keep their own size
+                    // however wide the fan is; nearer halves look a little fatter.
+                    float width = look.z * (0.4 + 0.6 * taper) * lerp(0.75, 1.2, front) * lerp(0.6, 1.0, _Spread);
+                    float d = (v - lateral) * halfWidth / max(width, 0.005);
+                    float glow = exp(-d * d) + 0.22 * exp(-d * d * 0.14);
+
+                    float packet = 0.65 + 0.35 * sin(gu * 13.0 - t * 9.0 + fk * 1.9);
+                    lines += glow * taper * side * look.w * packet * (0.55 + 0.8 * n);
                 }
 
-                float alpha = saturate(lines * 0.2);
-                float3 color = lines * _WaveColor.rgb * 0.75;
+                lines *= 1.0 - smoothstep(0.84, 1.0, abs(v));
+
+                // The far half of each coil is dimmer and ducks behind the core stream.
+                float depthFade = 1.0;
+                if (_WaveSide < 0.0)
+                {
+                    float vc = v / 0.26;
+                    float behindCore = exp(-vc * vc) * (1.0 - smoothstep(0.38, 0.62, gu));
+                    depthFade = 0.58 * (1.0 - 0.8 * behindCore);
+                }
+                lines *= depthFade;
+
+                float alpha = saturate(lines * 0.22);
+                float3 color = lines * _WaveColor.rgb * 0.78;
                 return half4(color * _Intensity, alpha * _Intensity);
             }
 
@@ -236,9 +339,9 @@ Shader "HeroFangame/FreezeBreathGas"
                 float hot = exp(-pow(av / lerp(0.34, 0.2, u), 2.0)) * lenMask;
                 float flicker = 0.7 + 0.6 * n;
 
-                float3 color = halo * _CoreColor.rgb * 0.5 * flicker
+                float3 color = halo * _CoreColor.rgb * 0.26 * flicker
                              + hot * (_CoreColor.rgb + float3(1.2, 1.2, 1.2)) * (0.9 + 0.5 * n);
-                float alpha = saturate(halo * 0.28 + hot * 0.25);
+                float alpha = saturate(halo * 0.22 + hot * 0.25);
                 return half4(color * _Intensity, alpha * _Intensity);
             }
 

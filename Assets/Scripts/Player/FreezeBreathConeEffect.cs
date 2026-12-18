@@ -57,17 +57,25 @@ namespace HeroFangame.Player
         [Header("Gas Fan (procedural mesh)")]
         [Tooltip("FreezeBreathGas material; each of the three layers gets its own instance of it.")]
         [SerializeField] private Material gasMaterial;
-        [Tooltip("Base sorting order: mist is one below, flow waves sit on it, the core stream is two above (over the mist particles).")]
+        [Tooltip("Base sorting order, where the far halves of the flow waves sit. Outer and middle mist are below it; inner mist, core stream and the near halves of the waves are above.")]
         [SerializeField] private int gasSortingOrder = 2;
         [Tooltip("Core stream length as a fraction of the breath's reach: the short, bright jet at its heart.")]
         [Range(0.2f, 1f)] [SerializeField] private float coreLengthFraction = 0.55f;
         [Tooltip("Core stream width as a fraction of the fan's local width.")]
-        [Range(0.1f, 1f)] [SerializeField] private float coreWidthFraction = 0.34f;
+        [Range(0.1f, 1f)] [SerializeField] private float coreWidthFraction = 0.26f;
         [Tooltip("The core never gets thinner than this half-width (world units), so it still reads while the breath is a thin line.")]
         [SerializeField] private float coreMinHalfWidth = 0.07f;
-        [Tooltip("Frost mist volume length / width relative to the fan: slightly larger so the cloud overflows the streamers.")]
+        [Tooltip("Outer frost mist length / width relative to the fan: slightly larger so the cloud overflows the streamers.")]
         [SerializeField] private float mistLengthScale = 1.06f;
-        [SerializeField] private float mistWidthScale = 1.12f;
+        [SerializeField] private float mistWidthScale = 1.32f;
+        [Tooltip("Middle frost mist: brighter and narrower than the outer cloud.")]
+        [SerializeField] private float middleMistLengthScale = 0.94f;
+        [SerializeField] private float middleMistWidthScale = 0.92f;
+        [Tooltip("Inner frost mist: the brightest, clearest and narrowest cloud, hugging the core.")]
+        [SerializeField] private float innerMistLengthScale = 0.8f;
+        [SerializeField] private float innerMistWidthScale = 0.6f;
+        [Tooltip("How far the flow-wave strands may coil, relative to the fan width: above 1 lets them wrap slightly outside it.")]
+        [SerializeField] private float waveWidthScale = 1.18f;
         [Range(8, 64)] [SerializeField] private int gasColumns = 30;
         [Range(4, 24)] [SerializeField] private int gasRows = 12;
         [Tooltip("How quickly the fan's reach shoots out from the mouth when the breath starts (the 'initial burst').")]
@@ -99,6 +107,8 @@ namespace HeroFangame.Player
         [SerializeField] private float boundaryPuffJitter = 0.4f;
 
         private static readonly int LayerId = Shader.PropertyToID("_Layer");
+        private static readonly int WaveSideId = Shader.PropertyToID("_WaveSide");
+        private static readonly int MistTierId = Shader.PropertyToID("_MistTier");
         private static readonly int LengthScaleId = Shader.PropertyToID("_LengthScale");
         private static readonly int IntensityId = Shader.PropertyToID("_Intensity");
         private static readonly int SpreadId = Shader.PropertyToID("_Spread");
@@ -284,6 +294,8 @@ namespace HeroFangame.Player
         {
             public string name;
             public float layerId;
+            public float waveSide;
+            public float mistTier;
             public float lengthScale = 1f;
             public float widthScale = 1f;
             public float minHalfWidth;
@@ -294,6 +306,7 @@ namespace HeroFangame.Player
             public Vector3[] vertices;
             public Vector2[] uvs;
             public Vector2[] uvws;
+            public Vector2[] halfWidths;
         }
 
         private void BuildGasMesh()
@@ -303,13 +316,16 @@ namespace HeroFangame.Player
                 return;
             }
 
-            // Three stacked layers over the same bent fan (see FreezeBreathGas):
-            // frost mist (wide volume), flow waves (wind streamers), core stream
-            // (short, bright jet on top).
+            // Stacked layers over the same bent fan (see FreezeBreathGas), so the
+            // strands weave around the middle: outer and middle frost mist, far
+            // halves of the flow waves, inner mist, core stream, near halves.
             gasLayers = new[]
             {
-                new GasLayer { name = "FrostMist", layerId = 0f, lengthScale = mistLengthScale, widthScale = mistWidthScale, sortingOrder = gasSortingOrder - 1 },
-                new GasLayer { name = "FlowWaves", layerId = 1f, lengthScale = 1f, widthScale = 1f, sortingOrder = gasSortingOrder },
+                new GasLayer { name = "FrostMistOuter", layerId = 0f, mistTier = 0f, lengthScale = mistLengthScale, widthScale = mistWidthScale, sortingOrder = gasSortingOrder - 2 },
+                new GasLayer { name = "FrostMistMiddle", layerId = 0f, mistTier = 1f, lengthScale = middleMistLengthScale, widthScale = middleMistWidthScale, sortingOrder = gasSortingOrder - 1 },
+                new GasLayer { name = "FrostMistInner", layerId = 0f, mistTier = 2f, lengthScale = innerMistLengthScale, widthScale = innerMistWidthScale, minHalfWidth = coreMinHalfWidth, sortingOrder = gasSortingOrder + 1 },
+                new GasLayer { name = "FlowWavesBehind", layerId = 1f, waveSide = -1f, widthScale = waveWidthScale, sortingOrder = gasSortingOrder },
+                new GasLayer { name = "FlowWavesFront", layerId = 1f, waveSide = 1f, widthScale = waveWidthScale, sortingOrder = gasSortingOrder + 3 },
                 new GasLayer { name = "CoreStream", layerId = 2f, lengthScale = coreLengthFraction, widthScale = coreWidthFraction, minHalfWidth = coreMinHalfWidth, sortingOrder = gasSortingOrder + 2 },
             };
 
@@ -336,12 +352,14 @@ namespace HeroFangame.Player
                 layer.vertices = new Vector3[vertexCount];
                 layer.uvs = new Vector2[vertexCount];
                 layer.uvws = new Vector2[vertexCount];
+                layer.halfWidths = new Vector2[vertexCount];
 
                 layer.mesh = new Mesh { name = "FreezeBreath" + layer.name };
                 layer.mesh.MarkDynamic();
                 layer.mesh.vertices = layer.vertices;
                 layer.mesh.uv = layer.uvs;
                 layer.mesh.uv2 = layer.uvws;
+                layer.mesh.uv3 = layer.halfWidths;
                 layer.mesh.triangles = triangles;
 
                 var go = new GameObject(layer.name);
@@ -351,6 +369,8 @@ namespace HeroFangame.Player
                 layer.material = new Material(gasMaterial);
                 layer.material.SetFloat(LayerId, layer.layerId);
                 layer.material.SetFloat(LengthScaleId, layer.lengthScale);
+                layer.material.SetFloat(WaveSideId, layer.waveSide);
+                layer.material.SetFloat(MistTierId, layer.mistTier);
                 layer.renderer.sharedMaterial = layer.material;
                 layer.renderer.sortingOrder = layer.sortingOrder;
                 layer.renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -400,12 +420,14 @@ namespace HeroFangame.Player
                         layer.vertices[i] = new Vector3(x, center + v * halfWidth, 0f);
                         layer.uvs[i] = new Vector2(u, v);
                         layer.uvws[i] = new Vector2(x, v * halfWidth);
+                        layer.halfWidths[i] = new Vector2(halfWidth, 0f);
                     }
                 }
 
                 layer.mesh.vertices = layer.vertices;
                 layer.mesh.uv = layer.uvs;
                 layer.mesh.uv2 = layer.uvws;
+                layer.mesh.uv3 = layer.halfWidths;
                 layer.mesh.RecalculateBounds();
 
                 layer.material.SetFloat(IntensityId, smoothFade);
