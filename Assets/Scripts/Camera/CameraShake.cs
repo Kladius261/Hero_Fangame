@@ -24,6 +24,7 @@ namespace HeroFangame.Camera
         private Transform cam;
         private Vector3 basePosition;
         private bool shaking;
+        private float shakingAmplitudeMultiplier = 1f;
         private float pulseTimeRemaining;
         private float pulseAmplitudeMultiplier = 1f;
         private float weight;
@@ -57,9 +58,10 @@ namespace HeroFangame.Camera
             seedY = Random.Range(0f, 1000f);
         }
 
-        public void SetShaking(bool active)
+        public void SetShaking(bool active, float amplitudeMultiplier = 1f)
         {
             shaking = active;
+            shakingAmplitudeMultiplier = amplitudeMultiplier;
         }
 
         /// <summary>
@@ -106,7 +108,12 @@ namespace HeroFangame.Camera
             float nx = (Mathf.PerlinNoise(seedX, t) - 0.5f) * 2f;
             float ny = (Mathf.PerlinNoise(seedY, t) - 0.5f) * 2f;
 
-            float effectiveAmplitude = amplitude * (pulseTimeRemaining > 0f ? pulseAmplitudeMultiplier : 1f);
+            float multiplier = pulseTimeRemaining > 0f ? pulseAmplitudeMultiplier : 1f;
+            if (shaking)
+            {
+                multiplier = Mathf.Max(multiplier, shakingAmplitudeMultiplier);
+            }
+            float effectiveAmplitude = amplitude * multiplier;
             Vector3 offset = new Vector3(nx, ny, 0f) * (effectiveAmplitude * weight);
             cam.localPosition = basePosition + offset;
         }

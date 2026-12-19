@@ -13,9 +13,12 @@ namespace HeroFangame.Player
     /// Long-range narrow attack, fired strictly horizontally (left or right,
     /// picked from the player's last horizontal facing — never up/down or
     /// diagonal) and far enough to reach across the screen from anywhere in
-    /// the level. A tap fires one instant, piercing hit that damages and
-    /// knocks back every enemy currently inside the beam's box, not just the
-    /// closest. Continuing to hold turns it into a sustained beam that
+    /// the level. A press first plays a short anticipation (the eye glows and
+    /// flashes), then the beam projects instantly with a piercing hit that
+    /// damages and knocks back every enemy currently inside the beam's box,
+    /// not just the closest. A quick tap ends there; continuing to hold turns
+    /// it into a sustained beam that, held long enough, surges into a thicker,
+    /// harder-hitting Powered beam. The sustained beam
     /// re-applies that same piercing damage + knockback to everyone
     /// currently inside the beam on every tick, drains Power (auto-cutting
     /// off at 0). Drives a beam visual, a smoke/fire impact effect (clipped
@@ -52,11 +55,28 @@ namespace HeroFangame.Player
         [SerializeField] private float holdPowerCostPerSecond = 30f;
 
         [Header("Visuals")]
-        [SerializeField] private float tapPulseDuration = 0.12f;
+        [Tooltip("Shortest time the beam stays out: the whole of a tap shot.")]
+        [SerializeField] private float tapPulseDuration = 0.16f;
         [SerializeField] private HeatVisionBeamRenderer beamRenderer;
         [SerializeField] private HeatVisionImpactEffect impactEffect;
         [Tooltip("Heat-haze distortion sprite, dynamically instantiated at the player's position when the beam starts and destroyed the instant it stops (lighter than keeping a disabled instance parented under the player).")]
         [SerializeField] private GameObject distortionEffectPrefab;
+
+        [Header("Anticipation")]
+        [Tooltip("Eye glow and flash before the beam projects, while the key stays held.")]
+        [SerializeField] private float anticipationDuration = 0.14f;
+        [Tooltip("Faster build used when the key has already been let go (a tap).")]
+        [SerializeField] private float tapAnticipationDuration = 0.1f;
+
+        [Header("Powered (maximum output)")]
+        [Tooltip("Seconds of continuous beam before Sustain surges into Powered.")]
+        [SerializeField] private float poweredAfterSeconds = 2f;
+        [Tooltip("Hitbox thickness multiplier while Powered.")]
+        [SerializeField] private float poweredThicknessMultiplier = 1.8f;
+        [Tooltip("Damage per tick while Powered (replaces Beam Tick Damage). Power drain is unchanged.")]
+        [SerializeField] private int poweredTickDamage = 2;
+        [SerializeField] private float poweredShakeMultiplier = 1.8f;
+        [SerializeField] private float poweredHapticMultiplier = 1.6f;
 
         [Header("Audio")]
         [SerializeField] private AudioSource beamAudioSource;
@@ -110,9 +130,14 @@ namespace HeroFangame.Player
         private CameraShake cameraShake;
         private AbilityAimController aimController;
 
-        private bool wasHeld;
+        private enum Phase { Idle, Anticipating, Firing }
+
+        private Phase phase;
+        private float phaseTime;
+        private bool wasKeyHeld;
+        private bool releasedSinceFire;
+        private Vector2 aimDirection = Vector2.right;
         private float tickTimer;
-        private float tapPulseTimeRemaining;
         private bool isBeamActive;
         private GameObject distortionEffectInstance;
         private TextPopupHandle textPopupHandle;
@@ -191,83 +216,165 @@ namespace HeroFangame.Player
 
             if (controller.IsFlightMode || controller.IsGrabStance)
             {
-                StopBeamVisuals();
+                StopHeatVision();
+                wasKeyHeld = false;
                 return;
             }
 
             bool rawHeld = input.HeatVisionHeld;
-            bool isHeld = abilityLock.CanActivate(this, rawHeld);
+            // Keep ownership until the shot is finished, even after the key is
+            // let go, so Freeze Breath can't start on top of a pending or
+            // brief tap shot.
+            bool ownsLock = abilityLock.CanActivate(this, rawHeld || phase != Phase.Idle);
+            bool isHeld = rawHeld && ownsLock;
+            bool freshPress = isHeld && !wasKeyHeld;
+            wasKeyHeld = isHeld;
 
-            if (!isHeld && tapPulseTimeRemaining > 0f)
+            switch (phase)
             {
-                // Tap already fired; keep its brief beam/shake pulse alive
-                // for a few frames instead of cutting it off instantly.
-                tapPulseTimeRemaining -= Time.deltaTime;
-                if (tapPulseTimeRemaining <= 0f)
-                {
-                    StopBeamVisuals();
-                }
-                wasHeld = false;
+                case Phase.Idle:
+                    // Not gated on a fresh press: a key held through an empty
+                    // gauge fires again once a full tap cost has regenerated.
+                    if (isHeld)
+                    {
+                        TryBeginAnticipation();
+                    }
+                    break;
+                case Phase.Anticipating:
+                    UpdateAnticipation(isHeld);
+                    break;
+                case Phase.Firing:
+                    UpdateFiring(isHeld, freshPress);
+                    break;
+            }
+        }
+
+        private void TryBeginAnticipation()
+        {
+            if (!power.TrySpend(tapPowerCost))
+            {
                 return;
             }
 
-            bool activatedThisFrame = false;
+            phase = Phase.Anticipating;
+            phaseTime = 0f;
+            releasedSinceFire = false;
+            aimDirection = GetBeamDirection(isNewActivation: true);
+            controller.LockMovement(this);
+            beamRenderer?.ShowCharge(BeamOrigin(aimDirection), aimDirection, 0f);
+        }
 
-            if (isHeld && !wasHeld)
+        private void UpdateAnticipation(bool isHeld)
+        {
+            phaseTime += Time.deltaTime;
+            float duration = isHeld ? anticipationDuration : tapAnticipationDuration;
+            if (phaseTime >= duration)
             {
-                // Tap: instant piercing shot against every enemy in the beam.
-                if (power.TrySpend(tapPowerCost))
-                {
-                    FireTap();
-                    activatedThisFrame = true;
-                }
-                tickTimer = beamTickInterval;
+                Fire(isHeld);
+                return;
             }
-            else if (isHeld && wasHeld)
-            {
-                // Hold: sustained beam. Resolve aim/visuals every frame so
-                // they stay in sync with player input, but only apply
-                // damage + knockback to everyone in the beam on the tick
-                // cadence.
-                float drained = power.DrainOverTime(holdPowerCostPerSecond);
+            beamRenderer?.ShowCharge(BeamOrigin(aimDirection), aimDirection, phaseTime / duration);
+        }
 
-                // Nothing drains on a zero-length frame (HitStop, e.g. from
-                // an explosive this beam just destroyed), so also check the
-                // gauge itself -- otherwise the beam would cut out and
-                // re-fire as a new tap, losing the player's aim and facing.
-                if (drained > 0f || power.Current > 0f)
+        /// <summary>The instant of projection: the beam appears and lands its opening hit.</summary>
+        private void Fire(bool isHeld)
+        {
+            phase = Phase.Firing;
+            phaseTime = 0f;
+            releasedSinceFire = !isHeld;
+            tickTimer = beamTickInterval;
+
+            // Re-aimed here so the auto-aim matches where targets are now,
+            // not where they were when the eye started glowing.
+            aimDirection = GetBeamDirection(isNewActivation: true);
+            var hit = Probe(BeamOrigin(aimDirection), aimDirection, out bool hitScreenEdge, out float maxDistance);
+
+            ApplyBeamDamageAndKnockback(BeamOrigin(aimDirection), aimDirection, maxDistance, tapDamage, applyKnockback: true);
+            ActivateBeamVisual(BeamOrigin(aimDirection), aimDirection, hit, hitScreenEdge);
+            SetCameraShake(true);
+        }
+
+        private void UpdateFiring(bool isHeld, bool freshPress)
+        {
+            phaseTime += Time.deltaTime;
+            if (!isHeld)
+            {
+                releasedSinceFire = true;
+            }
+
+            if (releasedSinceFire)
+            {
+                if (freshPress)
                 {
-                    tickTimer -= Time.deltaTime;
-                    bool doDamageTick = tickTimer <= 0f;
-                    if (doDamageTick)
-                    {
-                        tickTimer = beamTickInterval;
-                    }
-                    ResolveHoldFrame(doDamageTick);
-                    activatedThisFrame = true;
+                    // Re-tapped before the last shot finished: cut to the next one.
+                    StopHeatVision();
+                    TryBeginAnticipation();
+                }
+                else if (phaseTime >= tapPulseDuration)
+                {
+                    StopHeatVision();
                 }
                 else
                 {
-                    StopBeamVisuals();
+                    ResolveBeamFrame(doDamageTick: false);
                 }
-            }
-            else
-            {
-                StopBeamVisuals();
+                return;
             }
 
-            // Deliberately NOT "isHeld && power.Current > 0f" — that let a
-            // failed tap (insufficient power) silently flip back to the
-            // cheaper hold-drain path the instant Current ticked up by even
-            // a fraction from regen, letting a continuously-held press
-            // stutter-fire on trickles of power instead of requiring the
-            // full tap cost again. Gating on whether we actually activated
-            // this frame means an empty gauge truly locks the ability out
-            // (while still held) until enough power has regenerated to
-            // afford a fresh full-cost tap.
-            wasHeld = isHeld && activatedThisFrame;
+            // Sustained beam. Resolve aim/visuals every frame so they stay in
+            // sync with player input, but only apply damage + knockback to
+            // everyone in the beam on the tick cadence.
+            float drained = power.DrainOverTime(holdPowerCostPerSecond);
+
+            // Nothing drains on a zero-length frame (HitStop, e.g. from an
+            // explosive this beam just destroyed), so also check the gauge
+            // itself -- otherwise the beam would cut out and re-fire as a new
+            // tap, losing the player's aim and facing.
+            if (drained <= 0f && power.Current <= 0f)
+            {
+                StopHeatVision();
+                return;
+            }
+
+            tickTimer -= Time.deltaTime;
+            bool doDamageTick = tickTimer <= 0f;
+            if (doDamageTick)
+            {
+                tickTimer = beamTickInterval;
+            }
+            aimDirection = GetBeamDirection(isNewActivation: false);
+            ResolveBeamFrame(doDamageTick);
         }
 
+        private HeatVisionVariation CurrentVariation
+        {
+            get
+            {
+                if (releasedSinceFire || phaseTime < tapPulseDuration)
+                {
+                    return HeatVisionVariation.Tap;
+                }
+                return phaseTime >= poweredAfterSeconds ? HeatVisionVariation.Powered : HeatVisionVariation.Sustain;
+            }
+        }
+
+        private bool IsPowered => CurrentVariation == HeatVisionVariation.Powered;
+
+        private float CurrentBeamThickness => IsPowered ? beamSize.y * poweredThicknessMultiplier : beamSize.y;
+
+        private Vector2 BeamOrigin(Vector2 dir) => (Vector2)transform.position + dir * beamOffset;
+
+        /// <summary>Ends whatever stage Heat Vision is in and returns to idle.</summary>
+        private void StopHeatVision()
+        {
+            if (phase == Phase.Anticipating)
+            {
+                beamRenderer?.Hide();
+                controller.UnlockMovement(this);
+            }
+            phase = Phase.Idle;
+            StopBeamVisuals();
+        }
         private BeamHitResult Probe(Vector2 origin, Vector2 dir, out bool hitScreenEdge, out float maxDistance)
         {
             // Never let the beam reach past the edge of the camera's
@@ -276,7 +383,8 @@ namespace HeroFangame.Player
             // player can even see them.
             float screenEdgeDistance = CameraViewBounds.GetDistanceToEdge(origin.x, dir.x);
             maxDistance = Mathf.Min(beamRange, screenEdgeDistance);
-            var result = AttackUtility.BoxCastSinglePeek(origin, new Vector2(beamSize.y, beamSize.y), dir, maxDistance, hittableLayers);
+            float thickness = CurrentBeamThickness;
+            var result = AttackUtility.BoxCastSinglePeek(origin, new Vector2(thickness, thickness), dir, maxDistance, hittableLayers);
 
             // True only when nothing was actually hit AND the beam's reach
             // was cut short specifically by the screen edge (not merely by
@@ -298,7 +406,7 @@ namespace HeroFangame.Player
         private void ApplyBeamDamageAndKnockback(Vector2 origin, Vector2 dir, float maxDistance, int damage, bool applyKnockback)
         {
             Vector2 center = origin + dir * (maxDistance * 0.5f);
-            Vector2 size = new Vector2(maxDistance, beamSize.y);
+            Vector2 size = new Vector2(maxDistance, CurrentBeamThickness);
             float angle = Vector2.SignedAngle(Vector2.right, dir);
             var hits = AttackUtility.OverlapBoxAndDamage(center, size, angle, hittableLayers, damage, gameObject, dir, applyKnockback ? knockbackForce : 0f, out int hitCount);
 
@@ -344,34 +452,20 @@ namespace HeroFangame.Player
             return aimController.Resolve(isNewActivation, initialAngle, input.MoveInput, controller.HorizontalFacing, Time.deltaTime);
         }
 
-        private void FireTap()
+        private void ResolveBeamFrame(bool doDamageTick)
         {
-            Vector2 dir = GetBeamDirection(isNewActivation: true);
-            Vector2 origin = (Vector2)transform.position + dir * beamOffset;
-            var hit = Probe(origin, dir, out bool hitScreenEdge, out float maxDistance);
+            Vector2 origin = BeamOrigin(aimDirection);
+            var hit = Probe(origin, aimDirection, out bool hitScreenEdge, out float maxDistance);
 
-            ApplyBeamDamageAndKnockback(origin, dir, maxDistance, tapDamage, applyKnockback: true);
-
-            tapPulseTimeRemaining = tapPulseDuration;
-            ActivateBeamVisual(origin, dir, hit, hitScreenEdge);
-            SetCameraShake(true);
-        }
-
-        private void ResolveHoldFrame(bool doDamageTick)
-        {
-            Vector2 dir = GetBeamDirection(isNewActivation: false);
-            Vector2 origin = (Vector2)transform.position + dir * beamOffset;
-            var hit = Probe(origin, dir, out bool hitScreenEdge, out float maxDistance);
-
-            ActivateBeamVisual(origin, dir, hit, hitScreenEdge);
+            ActivateBeamVisual(origin, aimDirection, hit, hitScreenEdge);
             SetCameraShake(true);
 
             if (doDamageTick)
             {
-                ApplyBeamDamageAndKnockback(origin, dir, maxDistance, beamTickDamage, applyKnockback: true);
+                int damage = IsPowered ? poweredTickDamage : beamTickDamage;
+                ApplyBeamDamageAndKnockback(origin, aimDirection, maxDistance, damage, applyKnockback: true);
             }
         }
-
         private void ActivateBeamVisual(Vector2 origin, Vector2 dir, BeamHitResult hit, bool hitScreenEdge)
         {
             if (!isBeamActive)
@@ -404,11 +498,7 @@ namespace HeroFangame.Player
             textPopupHandle?.UpdatePosition(transform.position);
             textPopupHandle?.Tick(Time.deltaTime, beamTickInterval);
             controller.LockMovement(this);
-            if (beamRenderer != null)
-            {
-                beamRenderer.SetActive(true);
-                beamRenderer.UpdateBeam(origin, dir, hit.Distance);
-            }
+            beamRenderer?.ShowBeam(origin, dir, hit.Distance, CurrentVariation, hit.DidHit || hitScreenEdge);
             FullScreenAbilityEffect.Instance?.SetActive(FullScreenAbilityEffect.Kind.HeatVision, true);
 
             if (impactEffect != null)
@@ -420,7 +510,7 @@ namespace HeroFangame.Player
                     // back to origin + direction * maxDistance), so the same
                     // fire/burn/sparkle impact effect used for real contact
                     // doubles as a "hit the edge of the screen" scorch mark.
-                    impactEffect.UpdateContact(hit.Point, dir);
+                    impactEffect.UpdateContact(hit.Point, dir, beamRenderer != null ? beamRenderer.ImpactScale : 1f);
                 }
                 else
                 {
@@ -440,8 +530,8 @@ namespace HeroFangame.Player
             controller.UnlockMovement(this);
             textPopupHandle?.Release();
             textPopupHandle = null;
-            beamRenderer?.SetActive(false);
-            impactEffect?.StopContact();
+            beamRenderer?.Release();
+            impactEffect?.FadeContact(beamRenderer != null ? beamRenderer.FadeDuration : 0f);
             if (distortionEffectInstance != null)
             {
                 Destroy(distortionEffectInstance);
@@ -521,8 +611,10 @@ namespace HeroFangame.Player
             {
                 cameraShake = CameraShake.GetOrCreate();
             }
-            cameraShake?.SetShaking(active);
-            Haptics.GetOrCreate()?.SetContinuous(active, beamHapticLowFrequency, beamHapticHighFrequency);
+            bool surging = active && IsPowered;
+            cameraShake?.SetShaking(active, surging ? poweredShakeMultiplier : 1f);
+            float haptic = surging ? poweredHapticMultiplier : 1f;
+            Haptics.GetOrCreate()?.SetContinuous(active, beamHapticLowFrequency * haptic, beamHapticHighFrequency * haptic);
         }
 
         /// <summary>
@@ -701,6 +793,8 @@ namespace HeroFangame.Player
             Gizmos.color = Color.cyan;
             Gizmos.matrix = Matrix4x4.TRS((origin + end) * 0.5f, Quaternion.Euler(0, 0, angle), Vector3.one);
             Gizmos.DrawWireCube(Vector3.zero, new Vector3(beamRange, beamSize.y, 0f));
+            Gizmos.color = Color.red;
+            Gizmos.DrawWireCube(Vector3.zero, new Vector3(beamRange, beamSize.y * poweredThicknessMultiplier, 0f));
         }
 #endif
     }
