@@ -86,8 +86,12 @@ namespace HeroFangame.Player
         [SerializeField] private AudioSource beamAudioSource;
         [Tooltip("Second looping layer of the Loop/Main Group (ASF_WEAPON_Lightsaber_Idle02_Loop), played and pitch-wobbled in lockstep with beamAudioSource.")]
         [SerializeField] private AudioSource beamAudioSourceLayer2;
-        [Tooltip("Shared one-shot source for the Introductory, Ending and Feedback layers — PlayOneShot natively mixes overlapping calls on a single source, so one is enough.")]
+        [Tooltip("One-shot source for the Feedback (hit) groups, at normal speed.")]
         [SerializeField] private AudioSource oneShotAudioSource;
+        [Tooltip("One-shot source for the Introductory group only. A source has one pitch for everything sounding on it, so each playback speed needs its own.")]
+        [SerializeField] private AudioSource introAudioSource;
+        [Tooltip("One-shot source for the Ending (release) group only, at its own playback speed.")]
+        [SerializeField] private AudioSource releaseAudioSource;
         [Tooltip("One-shot source for the Loop maneuver (aim sweep) groups only. Separate because a pitch change affects everything already sounding on a source, and only these rise in pitch while Powered.")]
         [SerializeField] private AudioSource sweepAudioSource;
         [SerializeField] private float pitchWobbleSpeed = 6f;
@@ -186,8 +190,8 @@ namespace HeroFangame.Player
         /// AudioSources, captured once in Awake -- the release fade drives
         /// each source's volume down to 0 and leaves it there, so every
         /// fresh activation must restore this base value before playing
-        /// again rather than starting back up silent. oneShotAudioSource is
-        /// NOT included -- see FadeOutOnRelease.
+        /// again rather than starting back up silent. The hit, intro and
+        /// release one-shot sources are NOT included -- see FadeOutOnRelease.
         /// </summary>
         private float beamAudioSourceBaseVolume = 1f;
         private float beamAudioSourceLayer2BaseVolume = 1f;
@@ -561,11 +565,8 @@ namespace HeroFangame.Player
             // intro clips fire into the fade-out below, then fade the Loop
             // Main Group (both AudioSources) down to silence over
             // releaseFadeOutDuration instead of cutting it off instantly.
-            // oneShotAudioSource is deliberately NOT touched here -- it now
-            // also carries the Ending sequence below, which is meant to
-            // keep sounding well past releaseFadeOutDuration, so it's left
-            // to finish each one-shot naturally instead of being faded/
-            // stopped by a timer sized for the two looping beam sources.
+            // The hit and intro one-shot sources are deliberately NOT
+            // touched here: each one-shot is left to finish naturally.
             if (introCoroutine != null)
             {
                 StopCoroutine(introCoroutine);
@@ -577,10 +578,10 @@ namespace HeroFangame.Player
             }
             releaseFadeOutCoroutine = StartCoroutine(FadeOutOnRelease());
 
-            // The Ending group starts immediately on release, on the same
-            // oneShotAudioSource -- which the fade above no longer touches,
-            // so its ~2s sequence plays out at full, unfaded volume instead
-            // of being silenced/stopped partway through by a 0.5s timer.
+            // The Ending group starts immediately on release, on its own
+            // releaseAudioSource -- which the fade above doesn't touch, so
+            // its sequence plays out at full, unfaded volume instead of
+            // being silenced/stopped partway through by a 0.5s timer.
             // Not tracked in a Coroutine field (same as PlayIntroSequence's
             // rationale) since it only ever calls PlayOneShot
             // (fire-and-forget); a fresh activation or a second release
@@ -595,11 +596,11 @@ namespace HeroFangame.Player
         /// Group) from their current volume down to 0 over
         /// releaseFadeOutDuration, in lockstep, then stops both -- these are
         /// the only sources that actually need an explicit fade+stop, since
-        /// as loops they'd otherwise keep sounding forever. oneShotAudioSource
-        /// is intentionally excluded: every sound on it (Intro, maneuver
-        /// bursts, Ending) is a one-shot that stops itself once its clip
-        /// ends, so there's nothing to fade or stop there -- doing so would
-        /// cut the ~2s Ending sequence off after just this fade's 0.5s.
+        /// as loops they'd otherwise keep sounding forever. The sweep source
+        /// is faded alongside them. The hit, intro and release sources are
+        /// intentionally excluded: every sound on them is a one-shot that
+        /// stops itself once its clip ends, and fading them would cut the
+        /// Ending sequence off after just this fade's 0.5s.
         /// Volumes are left at 0 afterward; ActivateBeamVisual restores each
         /// source's base volume before the next activation plays again.
         /// </summary>
@@ -740,31 +741,30 @@ namespace HeroFangame.Player
         }
 
         /// <summary>
-        /// Plays a single clip on oneShotAudioSource at introEndingPlaybackSpeed
-        /// -- used only by the Introductory sequence. An AudioSource's pitch
-        /// applies to everything sounding on it, so a later call on this
-        /// source (e.g. a Feedback hit at 1x) also retimes what is still
-        /// playing.
+        /// Plays a single clip on introAudioSource at introEndingPlaybackSpeed
+        /// -- used only by the Introductory sequence.
         /// </summary>
         private void PlayOneShotSped(AudioClip clip)
         {
-            PlayOneShotAtSpeed(clip, introEndingPlaybackSpeed);
+            PlayOneShotAtSpeed(introAudioSource, clip, introEndingPlaybackSpeed);
         }
 
         /// <summary>
-        /// Plays a single clip on oneShotAudioSource at an arbitrary pitch
-        /// multiplier -- the general form PlayOneShotSped delegates to for
-        /// the Introductory sequence's speed, and PlayEndingSequence
-        /// delegates to for its own, separate endingPlaybackSpeed.
+        /// Plays a single clip on a source at an arbitrary pitch multiplier --
+        /// the general form PlayOneShotSped delegates to for the Introductory
+        /// sequence's speed, and PlayEndingSequence uses for its own,
+        /// separate endingPlaybackSpeed. An AudioSource's pitch applies to
+        /// everything sounding on it, so a source must only ever be given one
+        /// speed.
         /// </summary>
-        private void PlayOneShotAtSpeed(AudioClip clip, float speed)
+        private void PlayOneShotAtSpeed(AudioSource source, AudioClip clip, float speed)
         {
-            if (clip == null || oneShotAudioSource == null)
+            if (clip == null || source == null)
             {
                 return;
             }
-            oneShotAudioSource.pitch = speed;
-            oneShotAudioSource.PlayOneShot(clip);
+            source.pitch = speed;
+            source.PlayOneShot(clip);
         }
 
         /// <summary>
@@ -807,17 +807,17 @@ namespace HeroFangame.Player
         /// </summary>
         private IEnumerator PlayEndingSequence()
         {
-            PlayOneShotAtSpeed(endingStage1ClipA, endingPlaybackSpeed);
-            PlayOneShotAtSpeed(endingStage1ClipB, endingPlaybackSpeed);
+            PlayOneShotAtSpeed(releaseAudioSource, endingStage1ClipA, endingPlaybackSpeed);
+            PlayOneShotAtSpeed(releaseAudioSource, endingStage1ClipB, endingPlaybackSpeed);
             yield return new WaitForSeconds(Mathf.Max(SafeLength(endingStage1ClipA), SafeLength(endingStage1ClipB)) / endingPlaybackSpeed);
 
-            PlayOneShotAtSpeed(endingStage2ClipA, endingPlaybackSpeed);
-            PlayOneShotAtSpeed(endingStage2ClipB, endingPlaybackSpeed);
-            PlayOneShotAtSpeed(endingStage2ClipC, endingPlaybackSpeed);
+            PlayOneShotAtSpeed(releaseAudioSource, endingStage2ClipA, endingPlaybackSpeed);
+            PlayOneShotAtSpeed(releaseAudioSource, endingStage2ClipB, endingPlaybackSpeed);
+            PlayOneShotAtSpeed(releaseAudioSource, endingStage2ClipC, endingPlaybackSpeed);
             float stage2Duration = Mathf.Max(SafeLength(endingStage2ClipA), SafeLength(endingStage2ClipB), SafeLength(endingStage2ClipC)) / endingPlaybackSpeed;
             yield return new WaitForSeconds(stage2Duration * 0.5f);
 
-            PlayOneShotAtSpeed(endingStage3Clip, endingPlaybackSpeed);
+            PlayOneShotAtSpeed(releaseAudioSource, endingStage3Clip, endingPlaybackSpeed);
         }
 
         private static float SafeLength(AudioClip clip)
