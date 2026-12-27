@@ -15,6 +15,7 @@ namespace HeroFangame.Player
     [RequireComponent(typeof(PlayerInputHandler))]
     [RequireComponent(typeof(PlayerController))]
     [RequireComponent(typeof(PlayerGrabThrowSound))]
+    [RequireComponent(typeof(GritGauge))]
     public class PlayerGrabAbility : MonoBehaviour
     {
         [Header("Grab")]
@@ -24,6 +25,7 @@ namespace HeroFangame.Player
         private PlayerInputHandler input;
         private PlayerController controller;
         private PlayerGrabThrowSound grabSound;
+        private GritGauge grit;
 
         private static readonly Collider2D[] overlapBuffer = new Collider2D[16];
 
@@ -36,6 +38,7 @@ namespace HeroFangame.Player
             input = GetComponent<PlayerInputHandler>();
             controller = GetComponent<PlayerController>();
             grabSound = GetComponent<PlayerGrabThrowSound>();
+            grit = GetComponent<GritGauge>();
         }
 
         private void OnEnable()
@@ -125,6 +128,9 @@ namespace HeroFangame.Player
             grabbedTarget = null;
             controller.SetGrabStance(false);
             target.Throw(direction, gameObject);
+            // Credited at release: a thrown object always takes damage when
+            // it lands, so every throw is a hit.
+            grit.AddActionGrit();
         }
     }
 }

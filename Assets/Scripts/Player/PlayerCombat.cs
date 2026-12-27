@@ -17,6 +17,7 @@ namespace HeroFangame.Player
     [RequireComponent(typeof(PunchHitEffect))]
     [RequireComponent(typeof(PunchHitSound))]
     [RequireComponent(typeof(PunchSwingSound))]
+    [RequireComponent(typeof(GritGauge))]
     public class PlayerCombat : MonoBehaviour
     {
         [Header("Combo")]
@@ -43,6 +44,7 @@ namespace HeroFangame.Player
         private PunchHitEffect hitEffect;
         private PunchHitSound hitSound;
         private PunchSwingSound swingSound;
+        private GritGauge grit;
 
         private int comboStep;
         private float comboTimer;
@@ -54,6 +56,7 @@ namespace HeroFangame.Player
             hitEffect = GetComponent<PunchHitEffect>();
             hitSound = GetComponent<PunchHitSound>();
             swingSound = GetComponent<PunchSwingSound>();
+            grit = GetComponent<GritGauge>();
         }
 
         private void OnEnable()
@@ -140,6 +143,7 @@ namespace HeroFangame.Player
 
             if (landedHit)
             {
+                grit.AddActionGrit();
                 CameraShake.GetOrCreate()?.Pulse(hitShakeDuration, hitShakeAmplitudeMultiplier);
                 HitStop.GetOrCreate()?.Trigger(hitStopDuration);
                 Haptics.GetOrCreate()?.Pulse(hitHapticDuration, hitHapticLowFrequency, hitHapticHighFrequency);

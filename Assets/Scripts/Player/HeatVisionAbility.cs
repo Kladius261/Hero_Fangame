@@ -29,6 +29,7 @@ namespace HeroFangame.Player
     [RequireComponent(typeof(PlayerController))]
     [RequireComponent(typeof(PowerGauge))]
     [RequireComponent(typeof(AbilityLock))]
+    [RequireComponent(typeof(GritGauge))]
     public class HeatVisionAbility : MonoBehaviour
     {
         [Header("Beam Shape")]
@@ -139,6 +140,12 @@ namespace HeroFangame.Player
         private AbilityLock abilityLock;
         private CameraShake cameraShake;
         private AbilityAimController aimController;
+        private GritGauge grit;
+
+        // True while the current key press can still earn Grit: one credit per
+        // press however long it's held, and none for a press made while the
+        // enhanced form is draining the meter.
+        private bool gritCreditAvailable;
 
         private enum Phase { Idle, Anticipating, Firing }
 
@@ -210,6 +217,7 @@ namespace HeroFangame.Player
             input = GetComponent<PlayerInputHandler>();
             controller = GetComponent<PlayerController>();
             power = GetComponent<PowerGauge>();
+            grit = GetComponent<GritGauge>();
             abilityLock = GetComponent<AbilityLock>();
             if (abilityLock == null)
             {
@@ -226,6 +234,11 @@ namespace HeroFangame.Player
         private void Update()
         {
             UpdateManeuverEdgeDetection();
+
+            if (input.HeatVisionPressed)
+            {
+                gritCreditAvailable = !grit.IsDraining;
+            }
 
             if (controller.IsFlightMode || controller.IsGrabStance)
             {
@@ -432,6 +445,11 @@ namespace HeroFangame.Player
             bool hasNonExplosiveHit = false;
             for (int i = 0; i < hitCount; i++)
             {
+                if (gritCreditAvailable && hits[i].GetComponentInParent<Damageable>() != null)
+                {
+                    gritCreditAvailable = false;
+                    grit.AddActionGrit();
+                }
                 hits[i].GetComponentInParent<HitSquashEffect>()?.PlaySquash(dir);
                 if (hits[i].GetComponentInParent<ExplosiveObject>() == null)
                 {

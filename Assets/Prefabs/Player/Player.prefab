@@ -7519,6 +7519,8 @@ GameObject:
   - component: {fileID: 3461021264233091536}
   - component: {fileID: 2043372089220130644}
   - component: {fileID: 6295532626497492344}
+  - component: {fileID: 7025568747437103289}
+  - component: {fileID: 3624178648547908894}
   m_Layer: 8
   m_Name: Player
   m_TagString: Player
@@ -9085,6 +9087,34 @@ AudioSource:
     m_PreInfinity: 2
     m_PostInfinity: 2
     m_RotationOrder: 4
+--- !u!114 &7025568747437103289
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5530497137793543233}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 15545cd899bcc054ab06b34b2aeb6c3b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HeroFangame.Player.GritGauge
+  max: 100
+  gritPerAction: 10
+--- !u!114 &3624178648547908894
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5530497137793543233}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d1e572fd70385ac47b57a17bdb4f883b, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HeroFangame.Player.FlareBlastAbility
+  enhancedDuration: 10
+  enhancedColor: {r: 0, g: 0, b: 0, a: 1}
 --- !u!1 &5870068130252437669
 GameObject:
   m_ObjectHideFlags: 0

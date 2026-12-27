@@ -45,6 +45,19 @@ namespace HeroFangame.Core
             routine = StartCoroutine(FlashRoutine(color, duration));
         }
 
+        /// <summary>
+        /// Changes the color the sprite rests at, and returns to after a
+        /// flash. A flash already in progress finishes on the new color.
+        /// </summary>
+        public void SetBaseColor(Color color)
+        {
+            originalColor = color;
+            if (routine == null && spriteRenderer != null)
+            {
+                spriteRenderer.color = color;
+            }
+        }
+
         private IEnumerator FlashRoutine(Color color, float duration)
         {
             spriteRenderer.color = color;

@@ -24,13 +24,27 @@ namespace HeroFangame.Combat
             public float Distance;
         }
 
-        // Reusable buffers for the NonAlloc Physics2D query variants below —
-        // these queries run every frame while Heat Vision / Freeze Breath is
-        // held, so a fresh managed array per call would otherwise churn GC
-        // continuously. Sized generously for expected on-screen hit counts;
-        // results are trimmed to the actual hit count returned by Unity.
+        // Reusable buffers for the NonAlloc Physics2D query variants below.
+        // Sized generously for expected on-screen hit counts.
+        //
+        // colliderBuffer is scratch space only: never hand it to a caller or
+        // iterate it while dealing damage. Damage can detonate an explosive,
+        // whose own query runs immediately and overwrites the buffer, so
+        // every overlap method returns its own copy (see CopyHits).
         private static readonly RaycastHit2D[] raycastBuffer = new RaycastHit2D[32];
         private static readonly Collider2D[] colliderBuffer = new Collider2D[32];
+
+        private static Collider2D[] CopyHits(int hitCount)
+        {
+            if (hitCount == 0)
+            {
+                return System.Array.Empty<Collider2D>();
+            }
+
+            var hits = new Collider2D[hitCount];
+            System.Array.Copy(colliderBuffer, hits, hitCount);
+            return hits;
+        }
 
         /// <summary>
         /// Sweeps a thin box along <paramref name="direction"/> for
@@ -83,10 +97,7 @@ namespace HeroFangame.Combat
         /// <summary>
         /// Runs an OverlapBox against the given mask, applies damage + knockback
         /// via Damageable.TakeDamage to every hit, and returns the hit colliders
-        /// via a shared internal buffer with <paramref name="hitCount"/> valid
-        /// entries at the front — only indices [0, hitCount) are meaningful;
-        /// callers must not hold onto the returned array past their own use,
-        /// since it's reused by the next NonAlloc query.
+        /// (<paramref name="hitCount"/> of them) in an array the caller owns.
         /// </summary>
         public static Collider2D[] OverlapBoxAndDamage(
             Vector2 center,
@@ -99,9 +110,9 @@ namespace HeroFangame.Combat
             float knockbackForce,
             out int hitCount)
         {
-            hitCount = Physics2D.OverlapBoxNonAlloc(center, size, angle, colliderBuffer, mask);
-            ApplyDamage(colliderBuffer, hitCount, damage, source, knockbackDirection, knockbackForce);
-            return colliderBuffer;
+            var hits = OverlapBox(center, size, angle, mask, out hitCount);
+            ApplyDamage(hits, hitCount, damage, source, knockbackDirection, knockbackForce);
+            return hits;
         }
 
         /// <summary>
@@ -121,7 +132,7 @@ namespace HeroFangame.Combat
             out int hitCount)
         {
             hitCount = Physics2D.OverlapBoxNonAlloc(center, size, angle, colliderBuffer, mask);
-            return colliderBuffer;
+            return CopyHits(hitCount);
         }
 
         /// <summary>
@@ -133,8 +144,8 @@ namespace HeroFangame.Combat
         /// the region, or if the collider's closest point to any of
         /// <paramref name="probePoints"/> (sampled along the region's
         /// centerline) lies inside the region -- the latter catches thin or
-        /// small colliders the grid could step over. Misses are compacted
-        /// out of the shared buffer, so only [0, hitCount) is meaningful.
+        /// small colliders the grid could step over. Misses are left out of
+        /// the returned array.
         /// </summary>
         public static Collider2D[] OverlapShape(
             Vector2 broadPhaseCenter,
@@ -154,12 +165,8 @@ namespace HeroFangame.Combat
                     colliderBuffer[kept++] = candidate;
                 }
             }
-            for (int i = kept; i < candidates; i++)
-            {
-                colliderBuffer[i] = null;
-            }
             hitCount = kept;
-            return colliderBuffer;
+            return CopyHits(hitCount);
         }
 
         private static bool ColliderTouchesRegion(Collider2D collider, System.Func<Vector2, bool> contains, Vector2[] probePoints)
@@ -206,7 +213,7 @@ namespace HeroFangame.Combat
             out int hitCount)
         {
             hitCount = Physics2D.OverlapCircleNonAlloc(center, radius, colliderBuffer, mask);
-            return colliderBuffer;
+            return CopyHits(hitCount);
         }
 
         public static Collider2D[] OverlapCircleAndDamage(
@@ -219,9 +226,9 @@ namespace HeroFangame.Combat
             float knockbackForce,
             out int hitCount)
         {
-            hitCount = Physics2D.OverlapCircleNonAlloc(center, radius, colliderBuffer, mask);
-            ApplyDamage(colliderBuffer, hitCount, damage, source, knockbackDirection, knockbackForce);
-            return colliderBuffer;
+            var hits = OverlapCircle(center, radius, mask, out hitCount);
+            ApplyDamage(hits, hitCount, damage, source, knockbackDirection, knockbackForce);
+            return hits;
         }
 
         /// <summary>
@@ -246,10 +253,10 @@ namespace HeroFangame.Combat
             System.Action<Collider2D, Vector2> onHit = null,
             Collider2D exclude = null)
         {
-            hitCount = Physics2D.OverlapCircleNonAlloc(center, radius, colliderBuffer, mask);
+            var hits = OverlapCircle(center, radius, mask, out hitCount);
             for (int i = 0; i < hitCount; i++)
             {
-                var hit = colliderBuffer[i];
+                var hit = hits[i];
                 if (hit == null || hit == exclude)
                 {
                     continue;
@@ -273,7 +280,7 @@ namespace HeroFangame.Combat
 
                 onHit?.Invoke(hit, direction);
             }
-            return colliderBuffer;
+            return hits;
         }
 
         public static void ApplyDamage(

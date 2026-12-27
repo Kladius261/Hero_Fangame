@@ -30,6 +30,7 @@ namespace HeroFangame.Player
     [RequireComponent(typeof(PlayerController))]
     [RequireComponent(typeof(PowerGauge))]
     [RequireComponent(typeof(AbilityLock))]
+    [RequireComponent(typeof(GritGauge))]
     public class FreezeBreathAbility : MonoBehaviour
     {
         [Header("Cone Shape")]
@@ -98,6 +99,11 @@ namespace HeroFangame.Player
         private AbilityLock abilityLock;
         private CameraShake cameraShake;
         private AbilityAimController aimController;
+        private GritGauge grit;
+
+        // Same rule as HeatVisionAbility: one Grit credit per key press, none
+        // for a press made while the meter is draining.
+        private bool gritCreditAvailable;
 
         private FreezeBreathShape shape;
         private System.Func<Vector2, bool> shapeContains;
@@ -150,6 +156,7 @@ namespace HeroFangame.Player
             input = GetComponent<PlayerInputHandler>();
             controller = GetComponent<PlayerController>();
             power = GetComponent<PowerGauge>();
+            grit = GetComponent<GritGauge>();
             abilityLock = GetComponent<AbilityLock>();
             if (abilityLock == null)
             {
@@ -167,6 +174,11 @@ namespace HeroFangame.Player
         private void Update()
         {
             UpdateManeuverEdgeDetection();
+
+            if (input.FreezeBreathPressed)
+            {
+                gritCreditAvailable = !grit.IsDraining;
+            }
 
             if (controller.IsFlightMode || controller.IsGrabStance)
             {
@@ -318,6 +330,12 @@ namespace HeroFangame.Player
                 if (hit == null)
                 {
                     continue;
+                }
+
+                if (gritCreditAvailable && hit.GetComponentInParent<Damageable>() != null)
+                {
+                    gritCreditAvailable = false;
+                    grit.AddActionGrit();
                 }
 
                 var freezable = hit.GetComponentInParent<IFreezable>();
