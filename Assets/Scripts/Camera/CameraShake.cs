@@ -31,6 +31,33 @@ namespace HeroFangame.Camera
         private float seedX;
         private float seedY;
 
+        // Cinematic channel: in world units and on unscaled time, so it works
+        // while the game is paused. Adds to the shake above.
+        private float rumbleAmplitude;
+        private float kickAmplitude;
+        private float kickDuration;
+        private float kickRemaining;
+
+        /// <summary>Moves the camera away from its resting position (cinematic zoom).</summary>
+        public Vector3 FocusOffset { get; set; }
+
+        /// <summary>The camera's resting position, without focus or shake.</summary>
+        public Vector3 RestPosition => basePosition;
+
+        /// <summary>Sustained rumble that keeps running while paused. 0 stops it.</summary>
+        public void SetRumble(float amplitude)
+        {
+            rumbleAmplitude = amplitude;
+        }
+
+        /// <summary>One violent jolt that dies away over <paramref name="duration"/>.</summary>
+        public void Kick(float duration, float amplitude)
+        {
+            kickDuration = Mathf.Max(0.01f, duration);
+            kickRemaining = kickDuration;
+            kickAmplitude = amplitude;
+        }
+
         public static CameraShake GetOrCreate()
         {
             if (Instance != null)
@@ -98,9 +125,11 @@ namespace HeroFangame.Camera
             float rate = fadeTime > 0f ? Time.deltaTime / fadeTime : 1f;
             weight = Mathf.MoveTowards(weight, targetWeight, rate);
 
+            Vector3 resting = basePosition + FocusOffset + CinematicOffset();
+
             if (weight <= 0f)
             {
-                cam.localPosition = basePosition;
+                cam.localPosition = resting;
                 return;
             }
 
@@ -115,7 +144,28 @@ namespace HeroFangame.Camera
             }
             float effectiveAmplitude = amplitude * multiplier;
             Vector3 offset = new Vector3(nx, ny, 0f) * (effectiveAmplitude * weight);
-            cam.localPosition = basePosition + offset;
+            cam.localPosition = resting + offset;
+        }
+
+        private Vector3 CinematicOffset()
+        {
+            float amount = rumbleAmplitude;
+            if (kickRemaining > 0f)
+            {
+                float left = kickRemaining / kickDuration;
+                amount += kickAmplitude * left * left;
+                kickRemaining -= Time.unscaledDeltaTime;
+            }
+            if (amount <= 0f)
+            {
+                return Vector3.zero;
+            }
+
+            // Faster than the gameplay shake so it reads as a rumble.
+            float t = Time.unscaledTime * frequency * 1.7f;
+            float nx = (Mathf.PerlinNoise(seedY, t) - 0.5f) * 2f;
+            float ny = (Mathf.PerlinNoise(t, seedX) - 0.5f) * 2f;
+            return new Vector3(nx, ny, 0f) * amount;
         }
     }
 }

@@ -24,6 +24,12 @@ namespace HeroFangame.Player
         public bool IsDraining { get; private set; }
         public bool IsFull => Current >= max;
 
+        /// <summary>
+        /// Holds a started drain at its current level, for the stretch between
+        /// spending the meter and the enhanced form actually beginning.
+        /// </summary>
+        public bool DrainHeld { get; set; }
+
         /// <summary>Raised once, when a drain reaches 0.</summary>
         public event Action OnDrained;
 
@@ -36,7 +42,7 @@ namespace HeroFangame.Player
 
         private void Update()
         {
-            if (!IsDraining)
+            if (!IsDraining || DrainHeld)
             {
                 return;
             }

@@ -17,6 +17,7 @@ namespace HeroFangame.Core
 
         private float remaining;
         private float previousTimeScale = 1f;
+        private bool held;
 
         public static HitStop GetOrCreate()
         {
@@ -43,12 +44,43 @@ namespace HeroFangame.Core
         /// </summary>
         public void Trigger(float duration)
         {
-            if (remaining <= 0f)
+            if (remaining <= 0f && !held)
             {
                 previousTimeScale = Time.timeScale;
             }
             remaining = Mathf.Max(remaining, duration);
             Time.timeScale = 0f;
+        }
+
+        /// <summary>
+        /// Freezes Time.timeScale until <see cref="Release"/>, for a cinematic
+        /// pause. A hit-stop that starts or ends meanwhile cannot unpause it.
+        /// </summary>
+        public void Hold()
+        {
+            if (held)
+            {
+                return;
+            }
+            if (remaining <= 0f)
+            {
+                previousTimeScale = Time.timeScale;
+            }
+            held = true;
+            Time.timeScale = 0f;
+        }
+
+        public void Release()
+        {
+            if (!held)
+            {
+                return;
+            }
+            held = false;
+            if (remaining <= 0f)
+            {
+                Time.timeScale = previousTimeScale;
+            }
         }
 
         private void Update()
@@ -64,7 +96,10 @@ namespace HeroFangame.Core
             if (remaining <= 0f)
             {
                 remaining = 0f;
-                Time.timeScale = previousTimeScale;
+                if (!held)
+                {
+                    Time.timeScale = previousTimeScale;
+                }
             }
         }
     }

@@ -31,6 +31,12 @@ namespace HeroFangame.Player
         public bool FlightHeld { get; private set; }
         public bool FlightPressed { get; private set; }
 
+        /// <summary>
+        /// While set (e.g. during the Flare Blast charge), no input reaches
+        /// the other player scripts: nothing is held, pressed or raised.
+        /// </summary>
+        public bool Suppressed { get; set; }
+
         public event System.Action OnPunch;
         public event System.Action OnGrab;
         public event System.Action OnFlareBlast;
@@ -74,6 +80,15 @@ namespace HeroFangame.Player
 
         private void Update()
         {
+            if (Suppressed)
+            {
+                MoveInput = Vector2.zero;
+                HeatVisionHeld = HeatVisionPressed = false;
+                FreezeBreathHeld = FreezeBreathPressed = false;
+                FlightHeld = FlightPressed = false;
+                return;
+            }
+
             MoveInput = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
             HeatVisionHeld = heatVisionAction != null && heatVisionAction.IsPressed();
             FreezeBreathHeld = freezeBreathAction != null && freezeBreathAction.IsPressed();
@@ -85,17 +100,17 @@ namespace HeroFangame.Player
 
         private void HandlePunch(InputAction.CallbackContext ctx)
         {
-            OnPunch?.Invoke();
+            if (!Suppressed) OnPunch?.Invoke();
         }
 
         private void HandleGrab(InputAction.CallbackContext ctx)
         {
-            OnGrab?.Invoke();
+            if (!Suppressed) OnGrab?.Invoke();
         }
 
         private void HandleFlareBlast(InputAction.CallbackContext ctx)
         {
-            OnFlareBlast?.Invoke();
+            if (!Suppressed) OnFlareBlast?.Invoke();
         }
     }
 }

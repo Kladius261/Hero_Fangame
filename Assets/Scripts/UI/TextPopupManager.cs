@@ -8,7 +8,8 @@ namespace HeroFangame.UI
     /// PopUpText prefab reference and every category's tunables, and
     /// exposes two spawn entry points:
     /// - SpawnBurst: fixed word, fixed duration, fire-and-forget
-    ///   (RegularHit, FullFreeze, FreezeBreak, Throw, ChargeCrash, Explosion).
+    ///   (RegularHit, FullFreeze, FreezeBreak, Throw, ChargeCrash, Explosion,
+    ///   FlareBlast).
     /// - BeginSustained: procedurally-growing "comic lettering" text tied
     ///   to an ability's hold duration (HeatVision, FreezeBreath,
     ///   FlightCharge) — returns a TextPopupHandle the caller drives via
@@ -26,7 +27,8 @@ namespace HeroFangame.UI
             FreezeBreak,
             Throw,
             ChargeCrash,
-            Explosion
+            Explosion,
+            FlareBlast
         }
 
         [System.Serializable]
@@ -228,6 +230,20 @@ namespace HeroFangame.UI
             duration = 1f
         };
 
+        [Header("Flare Blast (fixed burst)")]
+        [SerializeField]
+        private FixedBurstConfig flareBlast = new FixedBurstConfig
+        {
+            words = new[] { "KABOOM!", "KRA-BOOM!" },
+            fontSize = 2.5f,
+            gradientTop = HexColor("FFD700"),
+            gradientBottom = HexColor("000000"),
+            outlineColor = HexColor("000000"),
+            outlineThickness = 0.5f,
+            zRotationRangeDegrees = 15f,
+            duration = 1f
+        };
+
         private void Awake()
         {
             Instance = this;
@@ -328,6 +344,7 @@ namespace HeroFangame.UI
                 case Category.Throw: return throwPopup;
                 case Category.ChargeCrash: return chargeCrash;
                 case Category.Explosion: return explosion;
+                case Category.FlareBlast: return flareBlast;
                 default:
                     Debug.LogError($"TextPopupManager.SpawnBurst called with sustained category {category} — use BeginSustained instead.");
                     return null;

@@ -7521,6 +7521,7 @@ GameObject:
   - component: {fileID: 6295532626497492344}
   - component: {fileID: 7025568747437103289}
   - component: {fileID: 3624178648547908894}
+  - component: {fileID: 5423315726009280800}
   m_Layer: 8
   m_Name: Player
   m_TagString: Player
@@ -9113,8 +9114,33 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d1e572fd70385ac47b57a17bdb4f883b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HeroFangame.Player.FlareBlastAbility
+  chargeDuration: 0.75
+  darkness: 0.82
+  darkenTime: 0.25
+  zoom: 0.78
+  zoomInTime: 0.45
+  rumble: {x: 0.03, y: 0.13}
+  blastDuration: 1
+  zoomOutTime: 0.3
+  shakeDuration: 0.6
+  shakeAmplitude: 0.65
+  blastHapticDuration: 0.6
+  transitionDuration: 0.6
   enhancedDuration: 10
   enhancedColor: {r: 0, g: 0, b: 0, a: 1}
+--- !u!114 &5423315726009280800
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5530497137793543233}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: cb97755062c6420468b056f6faf44b17, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HeroFangame.Player.FlareBlastVfx
+  effectMaterial: {fileID: 2100000, guid: 105b66083f1fc354ca160bea7708538a, type: 2}
 --- !u!1 &5870068130252437669
 GameObject:
   m_ObjectHideFlags: 0
