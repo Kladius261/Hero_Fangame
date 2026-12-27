@@ -95,6 +95,14 @@ namespace HeroFangame.Player
         [Tooltip("Seconds to grow from one variation into the next.")]
         [SerializeField] private float variationRampDuration = 0.22f;
 
+        [Header("Anticipation flash")]
+        [Tooltip("Radius of the eye flare at its peak, in world units.")]
+        [SerializeField] private float chargeFlashSize = 2.3f;
+        [Tooltip("Brightness of the flare's peak (1 matches the flash used elsewhere).")]
+        [SerializeField] private float chargeFlashIntensity = 1.4f;
+        [Tooltip("How long the flare takes to die down after the beam has projected.")]
+        [SerializeField] private float flashLingerDuration = 0.14f;
+
         [Header("Projection")]
         [Tooltip("Extra thickness on the first instant of the beam, settling over the duration below.")]
         [SerializeField] private float projectionPunch = 0.6f;
@@ -182,8 +190,9 @@ namespace HeroFangame.Player
 
         /// <summary>
         /// Anticipation: call every frame before the beam fires, with
-        /// <paramref name="progress"/> running 0 to 1. The eye starts to glow
-        /// and peaks in a star flash just as the beam is due.
+        /// <paramref name="progress"/> running 0 to 1. A large star flash snaps
+        /// on at the eye almost at once, holds, and swells to its peak just as
+        /// the beam is due.
         /// </summary>
         public void ShowCharge(Vector2 eye, Vector2 dir, float progress)
         {
@@ -263,10 +272,13 @@ namespace HeroFangame.Player
 
         private void DrawCharge()
         {
-            // Glow swells first, then the flash snaps in at the very end.
-            float glow = Mathf.SmoothStep(0f, 1f, chargeProgress / 0.5f);
-            float flash = Mathf.Clamp01((chargeProgress - 0.35f) / 0.45f);
-            DrawEye(sustain.eyeSize * (0.6f + 0.4f * glow + 0.9f * flash), glow, flash, 1f);
+            // Snaps on right after the trigger, so it reads as a warning, then
+            // swells over the last stretch into the shot.
+            float snap = Mathf.SmoothStep(0f, 1f, chargeProgress / 0.2f);
+            float swell = Mathf.SmoothStep(0f, 1f, (chargeProgress - 0.55f) / 0.45f);
+            float size = chargeFlashSize * (0.45f + 0.35f * snap + 0.2f * swell);
+            float brightness = snap * Mathf.Lerp(1f, chargeFlashIntensity, swell);
+            DrawEye(size, brightness, brightness, 1f);
         }
 
         private void DrawFiring()
@@ -289,7 +301,12 @@ namespace HeroFangame.Player
             float flash = Mathf.Max(punchLeft, poweredFlashRemaining / 0.22f);
 
             DrawBeam(profile, 0f, widthScale, 1f);
-            DrawEye(profile.eyeSize * (1f + 0.8f * flash), 0.85f, flash, 1f);
+            // The anticipation flare settles into the beam instead of vanishing
+            // the instant it projects.
+            float linger = flashLingerDuration > 0f ? Mathf.Clamp01(1f - beamAge / flashLingerDuration) : 0f;
+            float eyeSize = Mathf.Lerp(profile.eyeSize * (1f + 0.8f * flash), chargeFlashSize, linger * linger);
+            float eyeFlash = Mathf.Max(flash, linger * chargeFlashIntensity);
+            DrawEye(eyeSize, Mathf.Lerp(0.85f, chargeFlashIntensity, linger), eyeFlash, 1f);
             EmitAlongBeam(profile);
             beamAge += Time.deltaTime;
         }

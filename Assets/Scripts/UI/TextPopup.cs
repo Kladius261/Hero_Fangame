@@ -13,6 +13,10 @@ namespace HeroFangame.UI
     /// - PlayPopIn: pops in and then holds at a settled scale indefinitely,
     ///   for sustained/procedurally-growing text (see TextPopupHandle) —
     ///   caller must eventually call PopOutAndDestroy to end it.
+    ///
+    /// The prefab's canvas is on the "CameraSortingLayer" sorting layer so the
+    /// text is drawn after, and never sampled by, the screen-distorting
+    /// effects (heat haze, heat distortion, shockwaves). Keep it there.
     /// </summary>
     [RequireComponent(typeof(RectTransform))]
     public class TextPopup : MonoBehaviour

@@ -2531,6 +2531,9 @@ MonoBehaviour:
     eyeSize: 1.2
     impactScale: 1.6
   variationRampDuration: 0.22
+  chargeFlashSize: 2.3
+  chargeFlashIntensity: 1.4
+  flashLingerDuration: 0.14
   projectionPunch: 0.6
   projectionPunchDuration: 0.09
   fadeDuration: 0.12
@@ -7513,6 +7516,7 @@ GameObject:
   - component: {fileID: 4766767587930731141}
   - component: {fileID: 4013372152615933357}
   - component: {fileID: 2859552336704820095}
+  - component: {fileID: 3461021264233091536}
   m_Layer: 8
   m_Name: Player
   m_TagString: Player
@@ -7765,16 +7769,19 @@ MonoBehaviour:
   beamRenderer: {fileID: 7863675797695388870}
   impactEffect: {fileID: 304042822844005823}
   distortionEffectPrefab: {fileID: 5168153318579360575, guid: 4733b383638e1e144bf6cfc98a901a2d, type: 3}
-  anticipationDuration: 0.14
-  tapAnticipationDuration: 0.1
+  anticipationDuration: 0.24
+  tapAnticipationDuration: 0.2
   poweredAfterSeconds: 2
   poweredThicknessMultiplier: 1.8
   poweredTickDamage: 2
   poweredShakeMultiplier: 1.8
   poweredHapticMultiplier: 1.6
+  poweredPitchMultiplier: 1.3
+  poweredPitchRiseDuration: 1
   beamAudioSource: {fileID: 3364541944535352698}
   beamAudioSourceLayer2: {fileID: 6175275982809803746}
   oneShotAudioSource: {fileID: 9122914557434697422}
+  sweepAudioSource: {fileID: 3461021264233091536}
   pitchWobbleSpeed: 6
   pitchWobbleAmplitude: 0.1
   introEndingPlaybackSpeed: 2
@@ -8783,6 +8790,103 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HeroFangame.Player.PlayerGrabThrowSound
   grabClip: {fileID: 8300000, guid: c902b4a10c4257245bd58e85e85e1fea, type: 3}
+--- !u!82 &3461021264233091536
+AudioSource:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 5530497137793543233}
+  m_Enabled: 1
+  serializedVersion: 4
+  OutputAudioMixerGroup: {fileID: 0}
+  m_audioClip: {fileID: 0}
+  m_Resource: {fileID: 8300000, guid: b6e9a04bbc071b441a653e40b4c9d4a1, type: 3}
+  m_PlayOnAwake: 0
+  m_Volume: 1
+  m_Pitch: 1
+  Loop: 1
+  Mute: 0
+  Spatialize: 0
+  SpatializePostEffects: 0
+  Priority: 128
+  DopplerLevel: 1
+  MinDistance: 1
+  MaxDistance: 500
+  Pan2D: 0
+  rolloffMode: 0
+  BypassEffects: 0
+  BypassListenerEffects: 0
+  BypassReverbZones: 0
+  rolloffCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 1
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    - serializedVersion: 3
+      time: 1
+      value: 0
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  panLevelCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 0
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  spreadCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 0
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
+  reverbZoneMixCustomCurve:
+    serializedVersion: 2
+    m_Curve:
+    - serializedVersion: 3
+      time: 0
+      value: 1
+      inSlope: 0
+      outSlope: 0
+      tangentMode: 0
+      weightedMode: 0
+      inWeight: 0.33333334
+      outWeight: 0.33333334
+    m_PreInfinity: 2
+    m_PostInfinity: 2
+    m_RotationOrder: 4
 --- !u!1 &5870068130252437669
 GameObject:
   m_ObjectHideFlags: 0

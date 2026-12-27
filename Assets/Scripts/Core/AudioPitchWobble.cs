@@ -45,12 +45,13 @@ namespace HeroFangame.Core
         /// the identical pitch onto two simultaneous AudioSources off a
         /// single advance of <see cref="elapsed"/> — calling the single-source
         /// overload twice in one frame would double-advance the phase and
-        /// desync the two sources from each other.
+        /// desync the two sources from each other. <paramref name="basePitch"/>
+        /// scales the whole wobble up or down (1 = the sound's natural pitch).
         /// </summary>
-        public void Apply(AudioSource source1, AudioSource source2, float deltaTime)
+        public void Apply(AudioSource source1, AudioSource source2, float deltaTime, float basePitch = 1f)
         {
             elapsed += deltaTime;
-            float pitch = 1f + Mathf.Sin(elapsed * speed) * amplitude;
+            float pitch = basePitch * (1f + Mathf.Sin(elapsed * speed) * amplitude);
             if (source1 != null)
             {
                 source1.pitch = pitch;

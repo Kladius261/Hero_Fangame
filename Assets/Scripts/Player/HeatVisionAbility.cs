@@ -64,9 +64,9 @@ namespace HeroFangame.Player
 
         [Header("Anticipation")]
         [Tooltip("Eye glow and flash before the beam projects, while the key stays held.")]
-        [SerializeField] private float anticipationDuration = 0.14f;
+        [SerializeField] private float anticipationDuration = 0.24f;
         [Tooltip("Faster build used when the key has already been let go (a tap).")]
-        [SerializeField] private float tapAnticipationDuration = 0.1f;
+        [SerializeField] private float tapAnticipationDuration = 0.2f;
 
         [Header("Powered (maximum output)")]
         [Tooltip("Seconds of continuous beam before Sustain surges into Powered.")]
@@ -77,13 +77,19 @@ namespace HeroFangame.Player
         [SerializeField] private int poweredTickDamage = 2;
         [SerializeField] private float poweredShakeMultiplier = 1.8f;
         [SerializeField] private float poweredHapticMultiplier = 1.6f;
+        [Tooltip("Pitch of the beam loop and aim-sweep sounds at full Powered, relative to normal.")]
+        [SerializeField] private float poweredPitchMultiplier = 1.3f;
+        [Tooltip("Seconds for that pitch to climb, linearly, from normal to full.")]
+        [SerializeField] private float poweredPitchRiseDuration = 1f;
 
         [Header("Audio")]
         [SerializeField] private AudioSource beamAudioSource;
         [Tooltip("Second looping layer of the Loop/Main Group (ASF_WEAPON_Lightsaber_Idle02_Loop), played and pitch-wobbled in lockstep with beamAudioSource.")]
         [SerializeField] private AudioSource beamAudioSourceLayer2;
-        [Tooltip("Shared one-shot source for every non-looping layer (Introductory, maneuver Loop groups, Ending, Feedback) — PlayOneShot natively mixes overlapping calls on a single source, so one is enough.")]
+        [Tooltip("Shared one-shot source for the Introductory, Ending and Feedback layers — PlayOneShot natively mixes overlapping calls on a single source, so one is enough.")]
         [SerializeField] private AudioSource oneShotAudioSource;
+        [Tooltip("One-shot source for the Loop maneuver (aim sweep) groups only. Separate because a pitch change affects everything already sounding on a source, and only these rise in pitch while Powered.")]
+        [SerializeField] private AudioSource sweepAudioSource;
         [SerializeField] private float pitchWobbleSpeed = 6f;
         [SerializeField] private float pitchWobbleAmplitude = 0.1f;
         [Tooltip("Playback speed multiplier for the Introductory one-shot group -- doubled so the opening bass-drop/whoosh lands faster.")]
@@ -143,6 +149,8 @@ namespace HeroFangame.Player
         private TextPopupHandle textPopupHandle;
 
         private AudioPitchWobble pitchWobble;
+        private float pitchMultiplier = 1f;
+        private float sweepAudioSourceBaseVolume = 1f;
         private int lastManeuverGroupIndex = -1;
         private int lastFeedbackGroupIndex = -1;
 
@@ -208,6 +216,7 @@ namespace HeroFangame.Player
 
             if (beamAudioSource != null) beamAudioSourceBaseVolume = beamAudioSource.volume;
             if (beamAudioSourceLayer2 != null) beamAudioSourceLayer2BaseVolume = beamAudioSourceLayer2.volume;
+            if (sweepAudioSource != null) sweepAudioSourceBaseVolume = sweepAudioSource.volume;
         }
 
         private void Update()
@@ -482,6 +491,14 @@ namespace HeroFangame.Player
                 }
                 if (beamAudioSource != null) beamAudioSource.volume = beamAudioSourceBaseVolume;
                 if (beamAudioSourceLayer2 != null) beamAudioSourceLayer2.volume = beamAudioSourceLayer2BaseVolume;
+                if (sweepAudioSource != null)
+                {
+                    // Cut any sweep still fading from the last beam, so it
+                    // doesn't jump back to full volume.
+                    sweepAudioSource.Stop();
+                    sweepAudioSource.volume = sweepAudioSourceBaseVolume;
+                }
+                ResetPitch();
 
                 beamAudioSource?.Play();
                 beamAudioSourceLayer2?.Play();
@@ -494,7 +511,8 @@ namespace HeroFangame.Player
                 textPopupHandle = TextPopupManager.Instance?.BeginSustained(TextPopupManager.Category.HeatVision, transform.position);
             }
             isBeamActive = true;
-            pitchWobble.Apply(beamAudioSource, beamAudioSourceLayer2, Time.deltaTime);
+            UpdatePoweredPitch();
+            pitchWobble.Apply(beamAudioSource, beamAudioSourceLayer2, Time.deltaTime, pitchMultiplier);
             textPopupHandle?.UpdatePosition(transform.position);
             textPopupHandle?.Tick(Time.deltaTime, beamTickInterval);
             controller.LockMovement(this);
@@ -587,6 +605,7 @@ namespace HeroFangame.Player
         /// </summary>
         private IEnumerator FadeOutOnRelease()
         {
+            float sweepStartVolume = sweepAudioSource != null ? sweepAudioSource.volume : 0f;
             float beamStartVolume = beamAudioSource != null ? beamAudioSource.volume : 0f;
             float beamLayer2StartVolume = beamAudioSourceLayer2 != null ? beamAudioSourceLayer2.volume : 0f;
 
@@ -597,12 +616,39 @@ namespace HeroFangame.Player
                 float t = Mathf.Clamp01(elapsed / releaseFadeOutDuration);
                 if (beamAudioSource != null) beamAudioSource.volume = Mathf.Lerp(beamStartVolume, 0f, t);
                 if (beamAudioSourceLayer2 != null) beamAudioSourceLayer2.volume = Mathf.Lerp(beamLayer2StartVolume, 0f, t);
+                if (sweepAudioSource != null) sweepAudioSource.volume = Mathf.Lerp(sweepStartVolume, 0f, t);
                 yield return null;
             }
 
             beamAudioSource?.Stop();
             beamAudioSourceLayer2?.Stop();
+            sweepAudioSource?.Stop();
+            // Only now that they are silent: resetting any earlier would be
+            // heard as the fading sound dropping in pitch.
+            ResetPitch();
             releaseFadeOutCoroutine = null;
+        }
+
+        /// <summary>
+        /// Climbs linearly toward the Powered pitch while the beam is at full
+        /// strength. Called once per beam frame.
+        /// </summary>
+        private void UpdatePoweredPitch()
+        {
+            float target = IsPowered ? poweredPitchMultiplier : 1f;
+            float rate = poweredPitchRiseDuration > 0f
+                ? Mathf.Abs(poweredPitchMultiplier - 1f) * Time.deltaTime / poweredPitchRiseDuration
+                : float.PositiveInfinity;
+            pitchMultiplier = Mathf.MoveTowards(pitchMultiplier, target, rate);
+            if (sweepAudioSource != null) sweepAudioSource.pitch = pitchMultiplier;
+        }
+
+        private void ResetPitch()
+        {
+            pitchMultiplier = 1f;
+            if (beamAudioSource != null) beamAudioSource.pitch = 1f;
+            if (beamAudioSourceLayer2 != null) beamAudioSourceLayer2.pitch = 1f;
+            if (sweepAudioSource != null) sweepAudioSource.pitch = 1f;
         }
 
         private void SetCameraShake(bool active)
@@ -651,7 +697,7 @@ namespace HeroFangame.Player
             }
             while (index == lastManeuverGroupIndex);
             lastManeuverGroupIndex = index;
-            PlayAllOneShot(index == 0 ? maneuverGroup1Clips : index == 1 ? maneuverGroup2Clips : maneuverGroup3Clips, maneuverGroupVolumeScale);
+            PlayAllOneShot(sweepAudioSource, pitchMultiplier, index == 0 ? maneuverGroup1Clips : index == 1 ? maneuverGroup2Clips : maneuverGroup3Clips, maneuverGroupVolumeScale);
         }
 
         /// <summary>
@@ -669,19 +715,17 @@ namespace HeroFangame.Player
             }
             while (index == lastFeedbackGroupIndex);
             lastFeedbackGroupIndex = index;
-            PlayAllOneShot(index == 0 ? feedbackGroup1Clips : index == 1 ? feedbackGroup2Clips : feedbackGroup3Clips, feedbackGroupVolumeScale);
+            PlayAllOneShot(oneShotAudioSource, 1f, index == 0 ? feedbackGroup1Clips : index == 1 ? feedbackGroup2Clips : feedbackGroup3Clips, feedbackGroupVolumeScale);
         }
 
         /// <summary>
-        /// Plays every clip in the array back-to-back on oneShotAudioSource
-        /// in the same frame -- PlayOneShot natively mixes overlapping calls
-        /// on one source, so this layers them with zero relative delay.
-        /// Always played at normal (1x) pitch/speed -- only the Introductory
-        /// and Ending groups get sped up, via PlayOneShotSped below.
+        /// Plays every clip in the array back-to-back on the given source in
+        /// the same frame -- PlayOneShot natively mixes overlapping calls on
+        /// one source, so this layers them with zero relative delay.
         /// </summary>
-        private void PlayAllOneShot(AudioClip[] clips, float volumeScale = 1f)
+        private void PlayAllOneShot(AudioSource source, float pitch, AudioClip[] clips, float volumeScale)
         {
-            if (clips == null || oneShotAudioSource == null)
+            if (clips == null || source == null)
             {
                 return;
             }
@@ -689,19 +733,18 @@ namespace HeroFangame.Player
             {
                 if (clips[i] != null)
                 {
-                    oneShotAudioSource.pitch = 1f;
-                    oneShotAudioSource.PlayOneShot(clips[i], volumeScale);
+                    source.pitch = pitch;
+                    source.PlayOneShot(clips[i], volumeScale);
                 }
             }
         }
 
         /// <summary>
         /// Plays a single clip on oneShotAudioSource at introEndingPlaybackSpeed
-        /// -- used only by the Introductory sequence. Unity snapshots an
-        /// AudioSource's pitch at the instant PlayOneShot is called, so
-        /// stamping the sped-up pitch here (rather than leaving it set
-        /// between calls) can't bleed into a Loop maneuver/Feedback one-shot
-        /// that happens to fire the same frame.
+        /// -- used only by the Introductory sequence. An AudioSource's pitch
+        /// applies to everything sounding on it, so a later call on this
+        /// source (e.g. a Feedback hit at 1x) also retimes what is still
+        /// playing.
         /// </summary>
         private void PlayOneShotSped(AudioClip clip)
         {
