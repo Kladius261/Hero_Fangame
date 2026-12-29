@@ -19,6 +19,13 @@ namespace HeroFangame.Core
         private Color originalColor;
         private Coroutine flashRoutine;
         private WaitForSeconds flashWait;
+        private bool suppressNextFlash;
+
+        /// <summary>One-shot: the next hit on this object does not flash it.</summary>
+        public void SuppressNextFlash()
+        {
+            suppressNextFlash = true;
+        }
 
         private void Awake()
         {
@@ -48,6 +55,11 @@ namespace HeroFangame.Core
 
         private void HandleDamaged(int amount)
         {
+            if (suppressNextFlash)
+            {
+                suppressNextFlash = false;
+                return;
+            }
             if (spriteRenderer == null)
             {
                 return;

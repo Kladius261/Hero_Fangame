@@ -81,6 +81,7 @@ namespace HeroFangame.Interactables
         private bool hasExploded;
         private bool pendingDamageAbsorption;
         private bool suppressNextBoomVfx;
+        private bool suppressNextExplosionFlash;
         private Coroutine throwRoutine;
 
         /// <summary>
@@ -202,6 +203,15 @@ namespace HeroFangame.Interactables
             suppressNextBoomVfx = true;
         }
 
+        /// <summary>
+        /// One-shot: the next detonation goes off without turning the object or
+        /// its ice white first. Used by Flare Blast on frozen explosives.
+        /// </summary>
+        public void SuppressNextExplosionFlash()
+        {
+            suppressNextExplosionFlash = true;
+        }
+
         private void Freeze()
         {
             state = FreezeState.Frozen;
@@ -216,7 +226,7 @@ namespace HeroFangame.Interactables
             TextPopupManager.Instance?.SpawnBurst(TextPopupManager.Category.FullFreeze, transform.position);
         }
 
-        private void Thaw(bool shattered)
+        private void Thaw(bool shattered, bool flash = true)
         {
             state = FreezeState.Normal;
             freezeExposure = 0f;
@@ -229,7 +239,7 @@ namespace HeroFangame.Interactables
                 // Explosive's own detonation audio already covers this
                 // moment, so suppress the normal Break Free sound to avoid
                 // doubling up — the freeze state still clears normally.
-                freezeVisual?.PlayShatter(playBreakFreeSound: false);
+                freezeVisual?.PlayShatter(playBreakFreeSound: false, flash: flash);
             }
             else
             {
@@ -358,14 +368,20 @@ namespace HeroFangame.Interactables
                 col.enabled = false;
             }
 
+            bool flash = !suppressNextExplosionFlash;
+            suppressNextExplosionFlash = false;
+
             if (IsFrozen)
             {
-                Thaw(shattered: true);
+                Thaw(shattered: true, flash: flash);
             }
 
             if (spriteRenderer != null)
             {
-                spriteRenderer.color = explosionFlashColor;
+                if (flash)
+                {
+                    spriteRenderer.color = explosionFlashColor;
+                }
                 StartCoroutine(HideSpriteAfterFlash());
             }
 

@@ -9125,6 +9125,13 @@ MonoBehaviour:
   shakeDuration: 0.6
   shakeAmplitude: 0.65
   blastHapticDuration: 0.6
+  hittableLayers:
+    serializedVersion: 2
+    m_Bits: 1536
+  blastDamage: 1
+  knockbackForce: 8
+  crateKnockbackDistance: 1.5
+  blastHitStopDuration: 0.25
   transitionStart: 0.6
   transitionDuration: 0.6
   enhancedDuration: 10

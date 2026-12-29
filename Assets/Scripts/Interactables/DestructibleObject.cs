@@ -83,6 +83,8 @@ namespace HeroFangame.Interactables
         private bool isGrabbed;
         private Coroutine throwRoutine;
         private bool suppressNextFreezeBreakPopup;
+        private bool suppressNextBreakRecoil;
+        private Coroutine knockbackRoutine;
 
         public bool IsFrozen => state == FreezeState.Frozen;
         public bool IsGrabbed => isGrabbed;
@@ -170,7 +172,7 @@ namespace HeroFangame.Interactables
             TextPopupManager.Instance?.SpawnBurst(TextPopupManager.Category.FullFreeze, transform.position);
         }
 
-        private void Thaw(bool shattered)
+        private void Thaw(bool shattered, bool flash = true)
         {
             state = FreezeState.Normal;
             freezeExposure = 0f;
@@ -180,7 +182,7 @@ namespace HeroFangame.Interactables
             }
             if (shattered)
             {
-                freezeVisual?.PlayShatter();
+                freezeVisual?.PlayShatter(flash: flash);
             }
             else
             {
@@ -219,12 +221,17 @@ namespace HeroFangame.Interactables
             // already applied its frozen-bonus damage, since Damageable
             // computes/applies damage before firing OnDamaged) — same beat as
             // EnemyRobot.HandleDamaged.
-            Thaw(shattered: true);
-            Vector2 breakDirection = ApplyKnockbackAwayFromPlayer(freezeKnockbackDistance);
+            bool recoil = !suppressNextBreakRecoil;
+            suppressNextBreakRecoil = false;
+            Thaw(shattered: true, flash: recoil);
+            Vector2 breakDirection = recoil ? ApplyKnockbackAwayFromPlayer(freezeKnockbackDistance) : Vector2.zero;
             CameraShake.GetOrCreate()?.Pulse(freezeShakeDuration);
             HitStop.GetOrCreate()?.Trigger(iceBreakHitStopDuration);
             Haptics.GetOrCreate()?.Pulse(iceBreakHapticDuration, iceBreakHapticLowFrequency, iceBreakHapticHighFrequency);
-            squashEffect?.PlaySquash(breakDirection);
+            if (recoil)
+            {
+                squashEffect?.PlaySquash(breakDirection);
+            }
 
             if (suppressNextFreezeBreakPopup)
             {
@@ -247,6 +254,55 @@ namespace HeroFangame.Interactables
         public void SuppressNextFreezeBreakPopup()
         {
             suppressNextFreezeBreakPopup = true;
+        }
+
+        /// <summary>
+        /// One-shot: the next hit that breaks this object's ice leaves it where
+        /// it is, with no pop, squash or white flash. Used by Flare Blast.
+        /// </summary>
+        public void SuppressNextBreakRecoil()
+        {
+            suppressNextBreakRecoil = true;
+        }
+
+        /// <summary>
+        /// A short slide along <paramref name="direction"/>, for hits strong
+        /// enough to move a prop (Flare Blast). Runs on scaled time, so it
+        /// waits out a hit-stop, and stops at the walls.
+        /// </summary>
+        public void Knockback(Vector2 direction, float distance)
+        {
+            StopKnockback();
+            knockbackRoutine = StartCoroutine(KnockbackRoutine(direction, distance));
+        }
+
+        private void StopKnockback()
+        {
+            if (knockbackRoutine != null)
+            {
+                StopCoroutine(knockbackRoutine);
+                knockbackRoutine = null;
+            }
+        }
+
+        private IEnumerator KnockbackRoutine(Vector2 direction, float distance)
+        {
+            const float duration = 0.25f;
+            Vector3 start = transform.position;
+            Vector3 target = start + (Vector3)(direction * distance);
+            // Never pulled back in if it already stood outside the bounds.
+            target.x = Mathf.Clamp(target.x, Mathf.Min(LevelBounds.MinX, start.x), Mathf.Max(LevelBounds.MaxX, start.x));
+            target.y = Mathf.Clamp(target.y, Mathf.Min(LevelBounds.MinY, start.y), Mathf.Max(LevelBounds.MaxY, start.y));
+
+            float t = 0f;
+            while (t < duration)
+            {
+                yield return null;
+                t += Time.deltaTime;
+                float left = 1f - Mathf.Clamp01(t / duration);
+                transform.position = Vector3.Lerp(start, target, 1f - left * left);
+            }
+            knockbackRoutine = null;
         }
 
         /// <summary>
@@ -285,6 +341,7 @@ namespace HeroFangame.Interactables
         /// </summary>
         public void BeginGrab(Transform carrier)
         {
+            StopKnockback();
             isGrabbed = true;
             if (col != null)
             {

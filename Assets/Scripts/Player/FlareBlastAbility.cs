@@ -1,7 +1,10 @@
 using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 using HeroFangame.Camera;
 using HeroFangame.Core;
+using HeroFangame.Enemy;
+using HeroFangame.Interactables;
 using HeroFangame.UI;
 
 namespace HeroFangame.Player
@@ -11,9 +14,10 @@ namespace HeroFangame.Player
     /// order: the inner charge (game paused, world darkened, camera zoomed in),
     /// the outer blast, and the transition into the enhanced form, which
     /// starts once the full burst ends and runs alongside the aftershock. The
-    /// form then lasts until the meter has drained back to 0. The blast's AOE
-    /// damage and the form's stat and skill changes are not implemented yet.
-    /// FlareBlastVfx does the drawing; this class owns the timeline.
+    /// form then lasts until the meter has drained back to 0. The moment the
+    /// blast is released it hits everything inside its outermost ring, once.
+    /// The form's stat and skill changes are not implemented yet.
+    /// FlareBlastVfx does the drawing; this class owns the timeline and the hit.
     /// </summary>
     [RequireComponent(typeof(PlayerInputHandler))]
     [RequireComponent(typeof(PlayerController))]
@@ -42,6 +46,18 @@ namespace HeroFangame.Player
         [SerializeField] private float shakeDuration = 0.6f;
         [SerializeField] private float shakeAmplitude = 0.65f;
         [SerializeField] private float blastHapticDuration = 0.6f;
+
+        [Header("Area Damage")]
+        [SerializeField] private LayerMask hittableLayers = (1 << 9) | (1 << 10);
+        [Tooltip("The same as a regular punch. Frozen targets take their usual bonus on top.")]
+        [SerializeField] private int blastDamage = 1;
+        [Tooltip("Push on enemies, outward from the blast.")]
+        [SerializeField] private float knockbackForce = 8f;
+        [Tooltip("How far crates, which have no physics body to push, slide outward.")]
+        [SerializeField] private float crateKnockbackDistance = 1.5f;
+        [Tooltip("Freeze on impact. Long enough for the hit targets to be seen, " +
+                 "still white, once the release flash has cleared.")]
+        [SerializeField] private float blastHitStopDuration = 0.25f;
 
         [Header("Enhanced Form")]
         [Tooltip("Point of the blast, as a share of its length, where the transition starts. " +
@@ -158,6 +174,9 @@ namespace HeroFangame.Player
             }
             Haptics.GetOrCreate()?.Pulse(blastHapticDuration, 1f, 1f);
             TextPopupManager.Instance?.SpawnBurst(TextPopupManager.Category.FlareBlast, origin);
+            // After the blast's own haptics, so a target's shorter pulse can't
+            // take them over.
+            StrikeArea(origin);
 
             // ---- Outer blast, overlapped by the form transition -------------
             float transitionAt = blastDuration * transitionStart;
@@ -198,6 +217,113 @@ namespace HeroFangame.Player
             }
             EnterEnhancedForm();
             sequence = null;
+        }
+
+        private struct Victim
+        {
+            public Damageable target;
+            public Vector2 away;
+            public bool frozen;
+            public bool explosive;
+        }
+
+        // The one-time hit on everything inside the blast's outermost ring.
+        // Frozen targets are only broken out (or, if explosive, detonated):
+        // no white flash and no knockback.
+        private void StrikeArea(Vector2 center)
+        {
+            var victims = new List<Victim>();
+            var seen = new HashSet<Damageable>();
+            foreach (var found in Physics2D.OverlapCircleAll(center, FlareBlastVfx.BlastRadius, hittableLayers))
+            {
+                var target = found.GetComponentInParent<Damageable>();
+                if (target == null || target.IsDead || !seen.Add(target))
+                {
+                    continue;
+                }
+
+                var victim = new Victim
+                {
+                    target = target,
+                    away = ((Vector2)found.bounds.center - center).normalized,
+                    frozen = target.GetComponent<IFreezable>()?.IsFrozen ?? false,
+                    explosive = target.TryGetComponent<ExplosiveObject>(out _)
+                };
+                // Every frozen target is marked before any hit lands, because
+                // one explosion can set off the next.
+                if (victim.frozen)
+                {
+                    SuppressRecoil(target);
+                }
+
+                // Explosives go last, so their splash can't reach a target
+                // before the blast itself has.
+                victims.Insert(victim.explosive ? victims.Count : 0, victim);
+            }
+
+            if (victims.Count == 0)
+            {
+                return;
+            }
+
+            foreach (var victim in victims)
+            {
+                var target = victim.target;
+                target.TakeDamage(blastDamage, new DamageInfo(gameObject, victim.away, knockbackForce));
+                if (victim.frozen || victim.explosive)
+                {
+                    continue;
+                }
+
+                if (target.TryGetComponent<Rigidbody2D>(out var body))
+                {
+                    // Stopped first, so its wandering can't bend the push.
+                    body.linearVelocity = Vector2.zero;
+                    body.AddForce(victim.away * knockbackForce, ForceMode2D.Impulse);
+                }
+                else if (target.TryGetComponent<DestructibleObject>(out var crate))
+                {
+                    crate.Knockback(victim.away, crateKnockbackDistance);
+                }
+
+                if (!target.IsDead && target.TryGetComponent<HitSquashEffect>(out var squash))
+                {
+                    StartCoroutine(SquashAfterHitStop(squash, victim.away));
+                }
+            }
+
+            HitStop.GetOrCreate().Trigger(blastHitStopDuration);
+        }
+
+        private static void SuppressRecoil(Damageable target)
+        {
+            if (target.TryGetComponent<DamageFlashAndDestroy>(out var flashOnHit))
+            {
+                flashOnHit.SuppressNextFlash();
+            }
+            if (target.TryGetComponent<EnemyRobot>(out var robot))
+            {
+                robot.SuppressNextBreakRecoil();
+            }
+            if (target.TryGetComponent<DestructibleObject>(out var crate))
+            {
+                crate.SuppressNextBreakRecoil();
+            }
+            if (target.TryGetComponent<ExplosiveObject>(out var explosive))
+            {
+                explosive.SuppressNextExplosionFlash();
+            }
+        }
+
+        // The squash runs on unscaled time, so it is held back here to play
+        // with the knockback rather than during the hit-stop.
+        private static IEnumerator SquashAfterHitStop(HitSquashEffect squash, Vector2 direction)
+        {
+            yield return new WaitForSeconds(0.01f);
+            if (squash != null)
+            {
+                squash.PlaySquash(direction);
+            }
         }
 
         private void EndBlast(Vector2 origin)

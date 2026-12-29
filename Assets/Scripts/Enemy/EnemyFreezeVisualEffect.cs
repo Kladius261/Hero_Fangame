@@ -158,7 +158,7 @@ namespace HeroFangame.Enemy
         /// an instant, then fades it away almost instantly
         /// (iceShatterFadeOutDuration) rather than the slow melt-fade.
         /// </summary>
-        public void PlayShatter(bool playBreakFreeSound = true)
+        public void PlayShatter(bool playBreakFreeSound = true, bool flash = true)
         {
             isLocked = false;
 
@@ -173,7 +173,9 @@ namespace HeroFangame.Enemy
             {
                 StopFadeRoutineIfRunning();
                 iceOverlayRenderer.gameObject.SetActive(true);
-                fadeRoutine = StartCoroutine(ShatterFlashRoutine());
+                fadeRoutine = StartCoroutine(flash
+                    ? ShatterFlashRoutine()
+                    : FadeRoutine(0f, iceShatterFadeOutDuration, deactivateAtEnd: true));
             }
 
             // Target always leaves the Frozen state here regardless of

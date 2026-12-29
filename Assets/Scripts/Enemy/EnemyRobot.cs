@@ -118,6 +118,7 @@ namespace HeroFangame.Enemy
         private Coroutine throwRoutine;
         private bool wasFrozenWhenGrabbed;
         private bool suppressNextFreezeBreakPopup;
+        private bool suppressNextBreakRecoil;
 
         public bool IsFrozen => state == State.Frozen;
         public bool IsGrabbed => state == State.Grabbed;
@@ -300,12 +301,17 @@ namespace HeroFangame.Enemy
                 // OnDamaged). Breaking free gets the same pop-away
                 // knockback and camera shake as freezing did, so the
                 // moment reads with equal physicality in both directions.
-                Thaw(shattered: true);
-                Vector2 breakDirection = ApplyKnockbackAwayFromPlayer(freezeKnockbackDistance);
+                bool recoil = !suppressNextBreakRecoil;
+                suppressNextBreakRecoil = false;
+                Thaw(shattered: true, flash: recoil);
+                Vector2 breakDirection = recoil ? ApplyKnockbackAwayFromPlayer(freezeKnockbackDistance) : Vector2.zero;
                 CameraShake.GetOrCreate()?.Pulse(freezeShakeDuration);
                 HitStop.GetOrCreate()?.Trigger(iceBreakHitStopDuration);
                 Haptics.GetOrCreate()?.Pulse(iceBreakHapticDuration, iceBreakHapticLowFrequency, iceBreakHapticHighFrequency);
-                squashEffect?.PlaySquash(breakDirection);
+                if (recoil)
+                {
+                    squashEffect?.PlaySquash(breakDirection);
+                }
 
                 if (suppressNextFreezeBreakPopup)
                 {
@@ -331,6 +337,15 @@ namespace HeroFangame.Enemy
         public void SuppressNextFreezeBreakPopup()
         {
             suppressNextFreezeBreakPopup = true;
+        }
+
+        /// <summary>
+        /// One-shot: the next hit that breaks this robot's ice leaves it where
+        /// it is, with no pop, squash or white flash. Used by Flare Blast.
+        /// </summary>
+        public void SuppressNextBreakRecoil()
+        {
+            suppressNextBreakRecoil = true;
         }
 
         public void AddFreezeExposure(float amount, bool isNewActivation)
@@ -407,7 +422,7 @@ namespace HeroFangame.Enemy
             return direction;
         }
 
-        private void Thaw(bool shattered)
+        private void Thaw(bool shattered, bool flash = true)
         {
             state = State.Wander;
             freezeExposure = 0f;
@@ -417,7 +432,7 @@ namespace HeroFangame.Enemy
             }
             if (shattered)
             {
-                freezeVisual?.PlayShatter();
+                freezeVisual?.PlayShatter(flash: flash);
             }
             else
             {
