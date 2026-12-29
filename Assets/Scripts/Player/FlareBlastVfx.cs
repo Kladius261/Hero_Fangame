@@ -28,6 +28,11 @@ namespace HeroFangame.Player
         private const int MoteCount = 16;
         private const int ShardCount = 26;
 
+        // The beams run past the 34 units their shape is measured in, so their
+        // quad is this much bigger. Any smaller and its square edge shows when
+        // the blast is off-centre on screen.
+        private const float BeamRoom = 1.25f;
+
         [SerializeField] private Material effectMaterial;
 
         private static readonly int LayerId = Shader.PropertyToID("_Layer");
@@ -257,7 +262,8 @@ namespace HeroFangame.Player
                 1f, time: time);
 
             // 6-7: beams reach the screen edges, then thin out.
-            Draw(beams, origin, Vector2.one * 34f, 1f - Ramp(t, 0.45f, 0.95f), expand, time: time, seed: 0.37f);
+            Draw(beams, origin, Vector2.one * (34f * BeamRoom), 1f - Ramp(t, 0.45f, 0.95f), expand, time: time, seed: 0.37f,
+                quadSize: new Vector2(BeamRoom, BeamRoom));
 
             Draw(shockwave, origin, Vector2.one * 32f, 1f - Ramp(t, 0.55f, 0.9f), EaseOut(Ramp(t, 0.04f, 0.65f)), time: time);
             Draw(secondWave, origin, Vector2.one * 24f, Ramp(t, 0.2f, 0.25f) * fade, EaseOut(Ramp(t, 0.2f, 0.9f)),

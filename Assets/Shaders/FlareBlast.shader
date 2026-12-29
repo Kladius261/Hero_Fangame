@@ -205,6 +205,8 @@ Shader "HeroFangame/FlareBlast"
 
             half4 beams(float2 p)
             {
+                // The quad is oversized so the longest beam fades out inside it.
+                p *= _QuadSize.x;
                 float light = 0.0;
                 float heart = 0.0;
                 for (int i = 0; i < 18; i++)
