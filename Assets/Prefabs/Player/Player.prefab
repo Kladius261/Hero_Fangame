@@ -9114,7 +9114,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d1e572fd70385ac47b57a17bdb4f883b, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HeroFangame.Player.FlareBlastAbility
-  chargeDuration: 0.75
+  chargeDuration: 1.5
   darkness: 0.82
   darkenTime: 0.25
   zoom: 0.78
@@ -9125,6 +9125,7 @@ MonoBehaviour:
   shakeDuration: 0.6
   shakeAmplitude: 0.65
   blastHapticDuration: 0.6
+  transitionStart: 0.6
   transitionDuration: 0.6
   enhancedDuration: 10
   enhancedColor: {r: 0, g: 0, b: 0, a: 1}

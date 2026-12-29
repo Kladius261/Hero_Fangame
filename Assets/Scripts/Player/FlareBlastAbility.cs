@@ -9,9 +9,10 @@ namespace HeroFangame.Player
     /// <summary>
     /// Flare Blast (A / left trigger). Spends a full Grit meter and plays, in
     /// order: the inner charge (game paused, world darkened, camera zoomed in),
-    /// the outer blast, and the transition into the enhanced form. The form
-    /// then lasts until the meter has drained back to 0. The blast's AOE damage
-    /// and the form's stat and skill changes are not implemented yet.
+    /// the outer blast, and the transition into the enhanced form, which
+    /// starts once the full burst ends and runs alongside the aftershock. The
+    /// form then lasts until the meter has drained back to 0. The blast's AOE
+    /// damage and the form's stat and skill changes are not implemented yet.
     /// FlareBlastVfx does the drawing; this class owns the timeline.
     /// </summary>
     [RequireComponent(typeof(PlayerInputHandler))]
@@ -25,7 +26,7 @@ namespace HeroFangame.Player
         private const float MaxStep = 0.05f;
 
         [Header("Inner Charge (game paused)")]
-        [SerializeField] private float chargeDuration = 0.75f;
+        [SerializeField] private float chargeDuration = 1.5f;
         [Tooltip("How dark the world gets behind the player.")]
         [SerializeField, Range(0f, 1f)] private float darkness = 0.82f;
         [SerializeField] private float darkenTime = 0.25f;
@@ -43,6 +44,9 @@ namespace HeroFangame.Player
         [SerializeField] private float blastHapticDuration = 0.6f;
 
         [Header("Enhanced Form")]
+        [Tooltip("Point of the blast, as a share of its length, where the transition starts. " +
+                 "At 0.6 the full burst gives way to the aftershock.")]
+        [SerializeField, Range(0f, 1f)] private float transitionStart = 0.6f;
         [SerializeField] private float transitionDuration = 0.6f;
         [Tooltip("Seconds the Grit meter takes to drain from full to empty.")]
         [SerializeField] private float enhancedDuration = 10f;
@@ -155,34 +159,53 @@ namespace HeroFangame.Player
             Haptics.GetOrCreate()?.Pulse(blastHapticDuration, 1f, 1f);
             TextPopupManager.Instance?.SpawnBurst(TextPopupManager.Category.FlareBlast, origin);
 
+            // ---- Outer blast, overlapped by the form transition -------------
+            float transitionAt = blastDuration * transitionStart;
+            float end = Mathf.Max(blastDuration, transitionAt + transitionDuration);
+            bool blastOver = false;
             float dt = 0f;
-            for (float t = 0f; t < blastDuration; t += dt = Step())
+            for (float t = 0f; t < end; t += dt = Step())
             {
-                SetZoom(1f - Mathf.SmoothStep(0f, 1f, t / zoomOutTime), origin);
-                vfx.SetDarkness(darkness * (1f - Mathf.Clamp01(t / darkenTime)), CameraPosition());
-                // The effect's timings are laid out over 1 s.
-                vfx.DrawBlast(t / blastDuration, dt, Time.unscaledTime, origin);
-                // Silhouetted against the flash, then back to normal.
-                SetBodyColor(Color.Lerp(Color.black, baselineColor, (t - 0.25f) / 0.35f));
+                if (t < blastDuration)
+                {
+                    SetZoom(1f - Mathf.SmoothStep(0f, 1f, t / zoomOutTime), origin);
+                    vfx.SetDarkness(darkness * (1f - Mathf.Clamp01(t / darkenTime)), CameraPosition());
+                    // The effect's timings are laid out over 1 s.
+                    vfx.DrawBlast(t / blastDuration, dt, Time.unscaledTime, origin);
+                    // Silhouetted against the flash, then back to normal.
+                    SetBodyColor(Color.Lerp(Color.black, baselineColor, (t - 0.25f) / 0.35f));
+                }
+                else if (!blastOver)
+                {
+                    blastOver = true;
+                    EndBlast(origin);
+                }
+
+                if (t >= transitionAt)
+                {
+                    float u = Mathf.Clamp01((t - transitionAt) / transitionDuration);
+                    // In front of the aftershock until it has cleared.
+                    vfx.SetFormAboveBlast(!blastOver);
+                    vfx.DrawTransition(u, Time.unscaledTime, transform.position);
+                    SetBodyColor(Color.Lerp(baselineColor, enhancedColor, (u - 0.1f) / 0.6f));
+                }
                 yield return null;
             }
 
+            if (!blastOver)
+            {
+                EndBlast(origin);
+            }
+            EnterEnhancedForm();
+            sequence = null;
+        }
+
+        private void EndBlast(Vector2 origin)
+        {
             vfx.HideBlast();
             vfx.SetDarkness(0f, CameraPosition());
             SetZoom(0f, origin);
             SetPlayerInFront(false);
-
-            // ---- Form transition --------------------------------------------
-            for (float t = 0f; t < transitionDuration; t += Step())
-            {
-                float u = t / transitionDuration;
-                vfx.DrawTransition(u, Time.unscaledTime, transform.position);
-                SetBodyColor(Color.Lerp(baselineColor, enhancedColor, (u - 0.1f) / 0.6f));
-                yield return null;
-            }
-
-            EnterEnhancedForm();
-            sequence = null;
         }
 
         private void EnterEnhancedForm()
@@ -190,6 +213,7 @@ namespace HeroFangame.Player
             IsBlasting = false;
             IsEnhanced = true;
             SetBodyColor(enhancedColor);
+            vfx.SetFormAboveBlast(false);
             vfx.SetFormActive(true);
             grit.DrainHeld = false;
         }

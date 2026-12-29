@@ -69,6 +69,7 @@ namespace HeroFangame.Player
 
         private float formAlpha;
         private bool formActive;
+        private bool formAboveBlast;
 
         private void Awake()
         {
@@ -328,6 +329,24 @@ namespace HeroFangame.Player
             Draw(transformCore, player + new Vector2(0f, 0.25f), Vector2.one * 3.2f, spark, 1f, time: time);
         }
 
+        /// <summary>
+        /// Raises the transition's effects above the outer blast, so its
+        /// afterglow and smoke don't bury them while the two overlap. The
+        /// player must be at CinematicPlayerOrder meanwhile.
+        /// </summary>
+        public void SetFormAboveBlast(bool above)
+        {
+            if (root == null || above == formAboveBlast) return;
+            formAboveBlast = above;
+
+            // Shifted together, so they keep their places around the player.
+            int shift = (above ? 1 : -1) * (CinematicPlayerOrder - 5);
+            halo.renderer.sortingOrder += shift;
+            transformVortex.renderer.sortingOrder += shift;
+            aura.renderer.sortingOrder += shift;
+            transformCore.renderer.sortingOrder += shift;
+        }
+
         /// <summary>Turns the enhanced form's lasting aura on or off.</summary>
         public void SetFormActive(bool active)
         {
@@ -348,6 +367,7 @@ namespace HeroFangame.Player
         public void HideAll()
         {
             if (root == null) return;
+            SetFormAboveBlast(false);
             transitioning = false;
             formActive = false;
             formAlpha = 0f;
